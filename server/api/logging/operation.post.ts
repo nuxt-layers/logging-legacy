@@ -1,6 +1,6 @@
 import { defineEventHandler, getHeader, readRawBody, setResponseHeader, createError } from 'h3'
 import type { H3Event } from 'h3'
-import type { DiagnosticQuery, LifecycleTarget, PolicyChange, ProviderLifecycleRequest, DeliveryRecoveryRequest } from '../../../src/index'
+import type { DiagnosticQuery, LifecycleTarget, PolicyChange, ProviderLifecycleRequest, DeliveryRecoveryRequest } from '../../logging/index'
 import { getLogging } from '../../utils/logging'
 
 export default defineEventHandler(async (event: H3Event) => {

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync,rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createSqliteLifecycleJournal } from '../../src/adapters/sqlite-lifecycle.mjs'
-import { createLogging, type Options } from '../../src/index.ts'
+import { createSqliteLifecycleJournal } from '../../server/logging/adapters/sqlite-lifecycle.mjs'
+import { createLogging, type Options } from '../../server/logging/index.ts'
 const stamp='2026-11-26T00:00:00Z'
 const event={tenantId:'a',subjectId:'operator',assurance:null,source:'worker'}
 const diagnostic={version:1 as const,code:'worker.done',severity:'info' as const,occurrenceTime:stamp}

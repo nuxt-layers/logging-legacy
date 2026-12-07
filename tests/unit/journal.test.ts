@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createSqliteLifecycleJournal } from '../../src/adapters/sqlite-lifecycle.mjs'
+import { createSqliteLifecycleJournal } from '../../server/logging/adapters/sqlite-lifecycle.mjs'
 const command={action:'restrict' as const,target:{tenantId:'a',source:'worker',id:'record'},requestId:'req',subjectId:'operator',evidenceRef:'evidence',committedAt:'2026-11-26T00:00:00Z'}
 test('journal persists state and event atomically across reopen and deduplicates',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'logging-'))

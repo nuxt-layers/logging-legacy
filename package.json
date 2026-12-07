@@ -15,14 +15,14 @@
     "./nuxt": "./nuxt.config.ts",
     "./nuxt/server": "./server/utils/logging.ts",
     "./sqlite": {
-      "types": "./src/adapters/sqlite-lifecycle.d.mts",
-      "default": "./src/adapters/sqlite-lifecycle.mjs"
+      "types": "./server/logging/adapters/sqlite-lifecycle.d.mts",
+      "default": "./server/logging/adapters/sqlite-lifecycle.mjs"
     },
     "./messages/en-GB": "./i18n/locales/en-GB.json",
     "./presentation-source": "./app/components/LoggingAdminPanel.vue",
     "./postgres": {
-      "types": "./src/adapters/postgres.d.mts",
-      "default": "./src/adapters/postgres.mjs"
+      "types": "./server/logging/adapters/postgres.d.mts",
+      "default": "./server/logging/adapters/postgres.mjs"
     }
   },
   "scripts": {
@@ -51,5 +51,19 @@
     "@nuxt-layers/ui": {
       "optional": true
     }
-  }
+  },
+  "files": [
+    "app",
+    "server",
+    "dist",
+    "i18n",
+    "public",
+    "migrations",
+    "nuxt.config.ts",
+    "CONTRACT.md",
+    "STORAGE-REGISTER.md",
+    "infrastructure-requirements.json",
+    "README.md",
+    "LICENSE"
+  ]
 }

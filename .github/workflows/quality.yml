@@ -30,7 +30,11 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/logging-consumer/node_modules/@nuxt-layers/logging"
-          git archive HEAD | tar -x -C "$RUNNER_TEMP/logging-consumer/node_modules/@nuxt-layers/logging"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/nuxt-layers-logging-0.0.0.tgz" --strip-components=1 -C "$RUNNER_TEMP/logging-consumer/node_modules/@nuxt-layers/logging"
+          test -f "$RUNNER_TEMP/logging-consumer/node_modules/@nuxt-layers/logging/CONTRACT.md"
+          test -f "$RUNNER_TEMP/logging-consumer/node_modules/@nuxt-layers/logging/migrations/001-logging.sql"
+          test -f "$RUNNER_TEMP/logging-consumer/node_modules/@nuxt-layers/logging/server/logging/adapters/postgres.mjs"
           test -f "$RUNNER_TEMP/logging-consumer/node_modules/@nuxt-layers/logging/dist/index.js"
           cp tests/integration/consumer.test.ts "$RUNNER_TEMP/logging-consumer/consumer.test.ts"
           cd "$RUNNER_TEMP/logging-consumer"

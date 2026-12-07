@@ -10,7 +10,7 @@ Logging is a framework-independent technical diagnostic service. It owns sanitis
 {"@nuxt-layers/logging":"github:nuxt-layers/logging#master"}
 ```
 
-Use the accepted development revision; this document describes the current development interface. Node 26.13+ runs compiled ESM JavaScript from dist/index.js; declarations are published at dist/index.d.ts. Git-backed packages include generated dist files, built from source with the pinned TypeScript compiler. Maintainers regenerate and commit dist on source changes; CI checks reproducibility. Consumers do not compile Logging or enable TypeScript stripping in node_modules. The core requires a conforming durable diagnostic store for operational use. Nuxt 4.6.4 is an optional peer target; neither runtime/package integration has yet passed acceptance. Import only from the package root or documented subpaths.
+Use the accepted development revision; this document describes the current development interface. Node 26.13+ runs compiled ESM JavaScript from dist/index.js; declarations are published at dist/index.d.ts. Git-backed packages include generated dist files, built from source with the pinned TypeScript compiler. Maintainers regenerate and commit dist on source changes; CI checks reproducibility. Consumers do not compile Logging or enable TypeScript stripping in node_modules. The core requires a conforming durable diagnostic store for operational use. Nuxt 4.6.4 is an optional peer target; neither runtime/package integration has yet passed acceptance. Import only from the package root or documented subpaths. The independent core and its operational contracts and adapters reside under server/logging; the standalone build preserves the public dist entry points. No Nuxt runtime is required by the headless entry point.
 
 ```ts
 import { createLogging, type Options } from '@nuxt-layers/logging'
@@ -23,7 +23,7 @@ The host supplies the following trusted ports and policy values once per service
 
 ## Settings
 
-Operational composition requires `diagnosticStore`. Missing storage throws `LOG_STORE_REQUIRED`; `fixtureMode: true` explicitly permits isolated non-production fixtures only and throws `LOG_FIXTURE_FORBIDDEN` in production. The PostgreSQL adapter is implemented; live acceptance is pending; the fixture exception does not establish operational acceptance.
+Operational composition requires `diagnosticStore`. Missing storage throws `LOG_STORE_REQUIRED`; `fixtureMode: true` explicitly permits isolated non-production fixtures only and throws `LOG_FIXTURE_FORBIDDEN` in production. The PostgreSQL adapter is implemented; current-revision live acceptance is required; the fixture exception does not establish operational acceptance.
 
 All settings are composition options; no core environment variables.
 
@@ -32,7 +32,7 @@ All settings are composition options; no core environment variables.
 | capacity | 1000; 1–10000 | Maximum retained records and rate-bucket cardinality |
 | ratePerMinute | 120; 1–10000 | Admission limit per trusted tenant/source per UTC minute |
 | timeoutMs | 1000; 1–30000 | Per sink attempt and shutdown wait bound |
-| retentionMs | Required; 1–2592000000 | Process-local receipt-age expiry; not provider retention |
+| retentionMs | Required; 1–2592000000 | Receipt-age expiry in the configured diagnostic store; not provider retention |
 | policyRevision | Required identifier | Deployment policy provenance |
 | rules | Required array, up to 10000 | Deployment admission and routing maxima |
 | externalSinks | Empty; max 8 | Optional approved destinations, unique IDs other than local |
@@ -426,7 +426,7 @@ With a durable journal, protected export requires the journal to commit a minimi
 
 Durable retention expiry emits `logging.expired` atomically with removal; the maintenance event has no fabricated operator or approval evidence. The store must implement this atomic guarantee. Process-local expiry is not a durable event. External authority commits are not claimed as local atomic commits.
 
-Implemented: validated diagnostic admission, sanitised sink output, scoped reads, delivery projection, effective policy projection, scoped retained-record health, protected local export/restriction/erasure, host health and shutdown. These work without a GUI, Nuxt or external destinations. No mandatory database.
+Implemented: validated diagnostic admission, sanitised sink output, scoped reads, delivery projection, effective policy projection, scoped retained-record health, protected local export/restriction/erasure, host health and shutdown. These work without a GUI, Nuxt or external destinations. Operational composition requires a conforming durable diagnostic store; process-local operation is restricted to explicit isolated non-production fixtures.
 
 Approved but unavailable: provider-wide export, provider hold management, complete scoped loss/backlog health, committed lifecycle events for other operations, automatic replay of uncertain sink writes. Do not call invented methods or substitute Logging receipts for Audit evidence. Missing provider contracts must be reconciled before claiming those integrations.
 

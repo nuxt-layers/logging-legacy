@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createLogging, type Options } from '../../src/index.ts'
+import { createLogging, type Options } from '../../server/logging/index.ts'
 const stamp='2026-11-26T00:00:00Z'
 const event={tenantId:'a',subjectId:'operator',assurance:null,source:'worker'}
 const q={tenantId:'a',source:'worker',from:stamp,to:stamp,limit:10}
