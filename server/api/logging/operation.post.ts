@@ -1,7 +1,7 @@
 import { defineEventHandler, getHeader, readRawBody, setResponseHeader, createError } from 'h3'
 import type { H3Event } from 'h3'
 import type { DiagnosticQuery, LifecycleTarget, PolicyChange, ProviderLifecycleRequest, DeliveryRecoveryRequest } from '../../logging/index'
-import { getLogging } from '../../utils/logging'
+import { getLogging, admitLoggingHttp } from '../../utils/logging'
 
 export default defineEventHandler(async (event: H3Event) => {
   setResponseHeader(event, 'Cache-Control', 'no-store, private')
@@ -15,6 +15,9 @@ export default defineEventHandler(async (event: H3Event) => {
       getHeader(event,'sec-fetch-site') === 'cross-site' ||
       !getHeader(event,'content-type')?.match(/^application\/json(?:;|$)/i) ||
       getHeader(event,'x-logging-request') !== '1') throw createError({statusCode:403})
+  const app = useNitroApp()
+  const admission = await admitLoggingHttp(app, event)
+  if (admission !== 200) throw createError({ statusCode: admission })
   const size = Number(getHeader(event,'content-length'))
   if(!Number.isSafeInteger(size)||size<1||size>32768||getHeader(event,'transfer-encoding'))throw createError({statusCode:413})
   const raw=await readRawBody(event)
@@ -22,7 +25,7 @@ export default defineEventHandler(async (event: H3Event) => {
   let body
   try {body=JSON.parse(raw)}catch{throw createError({statusCode:400})}
   if(!body||typeof body!=='object'||Array.isArray(body))throw createError({statusCode:400})
-  const service=getLogging(useNitroApp())
+  const service=getLogging(app)
   if(!service)throw createError({statusCode:503})
   const input=body.input
   // No generic method dispatch, no host health, no relay, no browser diagnostic intake.
