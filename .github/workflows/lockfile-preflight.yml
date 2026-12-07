@@ -1,0 +1,65 @@
+name: Dependency preflight
+
+on:
+  pull_request:
+    paths:
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.npmrc'
+      - 'toolchain.json'
+      - '.node-version'
+      - '.github/workflows/lockfile-preflight.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Read bootstrap Corepack version
+        run: |
+          node -e 'const v=require("./toolchain.json").corepack; if(!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(v)) process.exit(1); console.log("COREPACK_VERSION="+v)' >> "$GITHUB_ENV"
+      - name: Resolve with unchanged supply-chain policy
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! npm exec --yes --package=corepack@$COREPACK_VERSION -- corepack pnpm install --lockfile-only --no-frozen-lockfile 2>&1 | tee "${RUNNER_TEMP}/resolution.log"; then
+            if ! grep -q ERR_PNPM_EXOTIC_SUBDEP "${RUNNER_TEMP}/resolution.log"; then
+              exit 1
+            fi
+            mv pnpm-lock.yaml "${RUNNER_TEMP}/prior-pnpm-lock.yaml"
+            npm exec --yes --package=corepack@$COREPACK_VERSION -- corepack pnpm install --lockfile-only --no-frozen-lockfile
+          fi
+      - name: Verify frozen installation
+        run: npm exec --yes --package=corepack@$COREPACK_VERSION -- corepack pnpm install --frozen-lockfile
+      - name: Verify canonical toolchain
+        run: npm exec --yes --package=corepack@$COREPACK_VERSION -- corepack pnpm toolchain:verify
+      - name: Typecheck
+        run: npm exec --yes --package=corepack@$COREPACK_VERSION -- corepack pnpm typecheck
+      - name: Core tests and reproducible build
+        run: |
+          npm exec --yes --package=corepack@$COREPACK_VERSION -- corepack pnpm test
+          git diff --exit-code -- dist
+          npm exec --yes --package=corepack@$COREPACK_VERSION -- corepack pnpm check:layout
+          npm exec --yes --package=corepack@$COREPACK_VERSION -- corepack pnpm check:package
+      - name: Transfer verified lockfile text
+        run: |
+          sha256sum pnpm-lock.yaml
+          base64 -w 1000 pnpm-lock.yaml | sed 's/^/LOCKFILE_DATA /'
+      - name: Publish verified generated lockfile for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-pnpm-lockfile-${{ github.event.pull_request.head.sha }}
+          path: pnpm-lock.yaml
+          if-no-files-found: error
+          retention-days: 3

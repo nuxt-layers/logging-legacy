@@ -30,25 +30,36 @@
     "typecheck": "tsc --noEmit",
     "check:contract": "node scripts/check-contract.mjs",
     "check:composition": "node scripts/check-composition.mjs",
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json",
+    "toolchain:verify": "development-tools toolchain verify --catalogue",
+    "toolchain:drift": "development-tools toolchain sync --check",
+    "toolchain:sync": "development-tools toolchain sync --apply",
+    "check:layout": "development-tools architecture layout",
+    "check:package": "development-tools package check"
   },
   "devDependencies": {
     "typescript": "6.0.3",
     "nuxt": "4.7.1",
-    "vue": "3.5.46",
-    "vue-router": "5.6.0",
+    "vue": "3.5.47",
+    "vue-router": "5.6.1",
     "@types/node": "26.6.11",
-    "vue-tsc": "3.3.14"
+    "vue-tsc": "3.3.14",
+    "@nuxt-layers-test/development-tools": "github:nuxt-layers-test/development-tools#master",
+    "h3": "1.15.11"
   },
   "peerDependencies": {
     "nuxt": "^4.6.4",
-    "@nuxt-layers/ui": "0.1.0"
+    "@nuxt-layers/ui": "0.1.0",
+    "h3": "^1.15.11"
   },
   "peerDependenciesMeta": {
     "nuxt": {
       "optional": true
     },
     "@nuxt-layers/ui": {
+      "optional": true
+    },
+    "h3": {
       "optional": true
     }
   },
