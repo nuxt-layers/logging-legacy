@@ -3,8 +3,14 @@ import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { UiButton, UiSelectMenu, UiTable, UiBadge, UiInput, UiNavigation, UiWorkspace, UiSurface, UiEmptyState } from '#components'
 const props=defineProps<{section:'overview'|'records'|'detail'|'delivery'|'settings'|'data'}>()
 const route=useRoute()
-const { t }=useI18n()
+import messages from '../../i18n/locales/en-GB.json'
+const translator=(useNuxtApp() as unknown as {$i18n?:{t:(key:string)=>unknown}}).$i18n
+function t(key:string):string {
+ try { const value=translator?.t(key); if(typeof value==='string'&&value!==key)return value } catch { /* bundled fallback */ }
+ return (messages.logging as Record<string,string>)[key.replace(/^logging\./,'')]??key
+}
 const defaults=useRuntimeConfig().public.loggingQueryDefaults as {tenantId?:string;source?:string;autoLoad?:boolean}
+const resolvedScope=useState<{tenantId:string;source:string;autoLoad:boolean}|null>('logging-presentation-scope',()=>null)
 const handoff=useState<{id:string;tenantId:string;source:string;from:string;to:string}|null>('logging-detail-handoff',()=>null)
 function localInput(date:Date){return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16)}
 let pendingInitial:{tenantId:string;source:string;autoLoad:boolean}|null=null
@@ -106,12 +112,13 @@ function initialise(){
  handoff.value=null
  pendingInitial=null
  tenantId.value='';source.value='';recordId.value='';requestId.value='';destination.value='';policy.value='';intent.value='';severity.value='';code.value='';correlation.value=''
- const detail=props.section==='detail'&&saved&&saved.id===detailId.value?saved:null
- const tenant=detail?.tenantId??defaults?.tenantId??''
- const preferred=detail?.source??defaults?.source??''
+ const scope=resolvedScope.value??defaults
+ const detail=props.section==='detail'&&saved&&saved.id===detailId.value&&(!resolvedScope.value||saved.tenantId===resolvedScope.value.tenantId)?saved:null
+ const tenant=detail?.tenantId??scope?.tenantId??''
+ const preferred=detail?.source??scope?.source??''
  from.value=detail?.from??localInput(new Date(Date.now()-86400000))
  to.value=detail?.to??localInput(new Date(Date.now()+60000))
- pendingInitial={tenantId:tenant,source:preferred,autoLoad:!!detail||!!defaults?.autoLoad}
+ pendingInitial={tenantId:tenant,source:preferred,autoLoad:!!detail||!!scope?.autoLoad}
  tenantId.value=tenant
 }
 onMounted(initialise)

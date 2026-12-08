@@ -77,3 +77,18 @@ export async function composePostgresLogging(
     throw error
   }
 }
+
+/** Resolve the authenticated caller's default presentation scope; never accept a client tenant. */
+export async function readLoggingPresentationScope(app: object, event: H3Event) {
+  const state = httpStates.get(app)
+  const service = getLogging(app)
+  if (!state || !service) return { status: 'unavailable' as const }
+  try {
+    const caller = await state.resolveCaller(event)
+    if (!caller) return { status: 'rejected' as const }
+    const result = await service.readSources(event, { tenantId: caller.tenantId })
+    if (result.status !== 'completed') return { status: result.status }
+    if (!result.sources.length) return { status: 'rejected' as const }
+    return { status: 'completed' as const, tenantId: caller.tenantId, sources: result.sources }
+  } catch { return { status: 'unavailable' as const } }
+}

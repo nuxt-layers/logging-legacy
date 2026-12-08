@@ -1,7 +1,7 @@
 import { defineEventHandler, getHeader, readRawBody, setResponseHeader, createError } from 'h3'
 import type { H3Event } from 'h3'
 import type { DiagnosticQuery, LifecycleTarget, PolicyChange, ProviderLifecycleRequest, DeliveryRecoveryRequest } from '../../logging/index'
-import { getLogging, admitLoggingHttp } from '../../utils/logging'
+import { getLogging, admitLoggingHttp, readLoggingPresentationScope } from '../../utils/logging'
 
 export default defineEventHandler(async (event: H3Event) => {
   setResponseHeader(event, 'Cache-Control', 'no-store, private')
@@ -30,6 +30,12 @@ export default defineEventHandler(async (event: H3Event) => {
   const input=body.input
   // No generic method dispatch, no host health, no relay, no browser diagnostic intake.
   switch(body.operation) {
+    case 'context': {
+      if (input !== undefined && input !== null) throw createError({ statusCode: 400 })
+      const context = await readLoggingPresentationScope(app, event)
+      if (context.status !== 'completed') throw createError({ statusCode: context.status === 'rejected' ? 403 : 503 })
+      return context
+    }
     case 'sources': return service.readSources(event,input)
     case 'records': return service.readDiagnostics(event,input as DiagnosticQuery)
     case 'delivery': return service.readDeliveryState(event,input as DiagnosticQuery)
