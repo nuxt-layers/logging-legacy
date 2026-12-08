@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { useLoggingClient, type LoggingRequest } from '../utils/logging-client'
+import type { DiagnosticQuery, Severity, PolicyChange, ProviderLifecycleRequest } from '../../dist/index.js'
+const client=useLoggingClient()
 import { UiButton, UiSelectMenu, UiTable, UiBadge, UiInput, UiNavigation, UiWorkspace, UiSurface, UiEmptyState } from '#components'
 const props=defineProps<{section:'overview'|'records'|'detail'|'delivery'|'settings'|'data'}>()
 const route=useRoute()
@@ -28,7 +31,7 @@ watch(tenantId,async (tenant,_,onCleanup)=>{
  if(!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/.test(tenant))return
  sourceLoading.value=true
  try {
-  const response=await $fetch<{status:string;sources:string[]}>('/api/logging/operation',{method:'POST',headers:{'x-logging-request':'1'},body:{operation:'sources',input:{tenantId:tenant}},signal:controller.signal})
+  const response=await client.request({operation:'sources',input:{tenantId:tenant}},controller.signal)
   if(!controller.signal.aborted){sourceOptions.value=response.status==='completed'?response.sources:[];sourceFailed.value=response.status!=='completed'}
  }catch{if(!controller.signal.aborted)sourceFailed.value=true}
  finally{
@@ -76,8 +79,8 @@ function selectDelivery(row:DeliveryRow['delivery'][number]&{id:string}){
 }
 const policyView=computed(()=>{const r=result.value as {policy?:{revision:string;rules:{source:string;code:string;purpose:string;minimumSeverity?:string;sampleEvery?:number;destinations?:string[]}[]}}|null;return r?.policy})
 const policyColumns=computed(()=>[{accessorKey:'code',header:t('logging.code')},{accessorKey:'purpose',header:t('logging.purpose')},{accessorKey:'minimumSeverity',header:t('logging.severity')},{accessorKey:'sampleEvery',header:t('logging.sampleEvery')},{accessorKey:'destinations',header:t('logging.destination')}])
-function query(){
- return {tenantId:tenantId.value,source:source.value,from:new Date(from.value).toISOString(),to:new Date(to.value).toISOString(),limit:20,offset:offset.value,...(detailId.value?{id:detailId.value}:{}),...(severity.value?{severity:severity.value}:{}),...(code.value?{code:code.value}:{}),...(correlation.value?{correlation:correlation.value}:{})}
+function query():DiagnosticQuery{
+ return {tenantId:tenantId.value,source:source.value,from:new Date(from.value).toISOString(),to:new Date(to.value).toISOString(),limit:20,offset:offset.value,...(detailId.value?{id:detailId.value}:{}),...(severity.value?{severity:severity.value as Severity}:{}),...(code.value?{code:code.value}:{}),...(correlation.value?{correlation:correlation.value}:{})}
 }
 async function call(op:string=operation.value){
  if(busy.value)return
@@ -87,15 +90,17 @@ async function call(op:string=operation.value){
   const target={tenantId:tenantId.value,source:source.value,id:detailId.value}
   const mutating=['erase','restrict','provider','policy.change','export','delivery.retry','delivery.reconcile'].includes(op)
   if(mutating&&(!confirmed.value||intent.value!==op)){notice.value=t('logging.confirmRequired');return}
-  let input:unknown
-  if(op==='policy')input={tenantId:tenantId.value,source:source.value}
-  else if(op==='erase'||op==='restrict')input=target
-  else if(op==='delivery.retry'||op==='delivery.reconcile')input={target,destination:destination.value,requestId:requestId.value,mode:op==='delivery.retry'?'retry':'reconcile'}
-  else if(op==='provider')input={action:action.value,target,destination:destination.value,requestId:requestId.value}
-  else if(op==='policy.change')input={...JSON.parse(policy.value),tenantId:tenantId.value,source:source.value,requestId:requestId.value}
-  else input=query()
+  let request:LoggingRequest
+  if(op==='policy')request={operation:op,input:{tenantId:tenantId.value,source:source.value}}
+  else if(op==='erase'||op==='restrict')request={operation:op,input:target,requestId:requestId.value}
+  else if(op==='delivery.retry'||op==='delivery.reconcile')request={operation:op,input:{target,destination:destination.value,requestId:requestId.value,mode:op==='delivery.retry'?'retry':'reconcile'}}
+  else if(op==='provider')request={operation:op,input:{action:action.value as ProviderLifecycleRequest['action'],target,destination:destination.value,requestId:requestId.value}}
+  else if(op==='policy.change')request={operation:op,input:{...JSON.parse(policy.value),tenantId:tenantId.value,source:source.value,requestId:requestId.value} as PolicyChange}
+  else if(op==='export')request={operation:op,input:query(),requestId:requestId.value}
+  else if(op==='records'||op==='delivery'||op==='health')request={operation:op,input:query()}
+  else return
   confirmed.value=false
-  const response=await $fetch('/api/logging/operation',{method:'POST',headers:{'x-logging-request':'1'},body:{operation:op,input,requestId:requestId.value}})
+  const response=await client.request(request)
   if(requestGeneration!==generation)return
   result.value=response
   notice.value=t('logging.outcome.'+outcome.value)

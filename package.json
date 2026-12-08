@@ -14,6 +14,7 @@
     },
     "./nuxt": "./nuxt.config.ts",
     "./nuxt/server": "./server/utils/logging.ts",
+    "./nuxt/client": "./app/utils/logging-client.ts",
     "./sqlite": {
       "types": "./server/logging/adapters/sqlite-lifecycle.d.mts",
       "default": "./server/logging/adapters/sqlite-lifecycle.mjs"

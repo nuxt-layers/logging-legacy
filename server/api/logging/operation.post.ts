@@ -9,7 +9,10 @@ export default defineEventHandler(async (event: H3Event) => {
   setResponseHeader(event, 'X-Content-Type-Options', 'nosniff')
   setResponseHeader(event, 'X-Frame-Options', 'DENY')
   const config = useRuntimeConfig(event).logging
-  if (!config?.presentation) throw createError({ statusCode: 404 })
+  // Independent API selection; inherit retains the existing presentation flag contract.
+  if (!config || !['inherit','enabled','disabled'].includes(config.api) ||
+      !(config.api === 'enabled' || config.api === 'inherit' && config.presentation))
+    throw createError({ statusCode: 404 })
   // Host must configure its canonical public origin; never trust forwarded host headers.
   if (!config.origin || getHeader(event,'origin') !== config.origin ||
       getHeader(event,'sec-fetch-site') === 'cross-site' ||
