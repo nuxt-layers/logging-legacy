@@ -19,6 +19,10 @@
       "types": "./server/logging/adapters/sqlite-lifecycle.d.mts",
       "default": "./server/logging/adapters/sqlite-lifecycle.mjs"
     },
+    "./fixture": {
+      "types": "./server/logging/policy/fixture.d.mts",
+      "default": "./server/logging/policy/fixture.mjs"
+    },
     "./catalogue": {
       "types": "./server/logging/policy/catalogue.d.mts",
       "default": "./server/logging/policy/catalogue.mjs"

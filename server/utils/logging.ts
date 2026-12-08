@@ -140,16 +140,19 @@ export async function composeLogging(
   if(normalisedSources.length>10000||new Set(normalisedSources.map(s=>s.catalogue.source)).size!==normalisedSources.length||normalisedSources.some(s=>typeof s.resolve!=='function'))throw new Error('LOG_INVALID_CONFIG')
   sourceRules=normalisedSources.flatMap(s=>rulesForCatalogue(s.catalogue,s.purpose))
  }catch(error){await release?.();throw error}
+ // A dedicated resource is released exactly once, including failed task registration.
+ let released=false
+ const releaseOnce=async()=>{if(!released){released=true;await release?.()}}
  const service=await composePostgresLogging(app,pool,{
   ...providers,rules:[...rules,...sourceRules],
   resolveProducer:providers.resolveProducer??(async()=>null),
   now:providers.now??(()=>({instant:new Date().toISOString(),quality:'unknown'})),
- },release)
+ },releaseOnce)
  try{
   boundSources.set(app,new Map(normalisedSources.map(s=>[s.catalogue.source,service.bindProducer(s.catalogue.source,s.resolve)])))
   await registerTasks?.(service.tasks)
   return service
- }catch(error){await service.shutdown();closeLogging(app);throw error}
+ }catch(error){try{await service.shutdown()}finally{closeLogging(app);await releaseOnce()}throw error}
 }
 /** Publish from an explicitly registered source; no source or tenant identity is taken from a diagnostic. */
 export async function publishNormalisedDiagnostic(app:object,source:string,event:H3Event|null,projection:unknown,occurrenceTime:string):Promise<Receipt>{
