@@ -6,6 +6,9 @@ export function createLogging<E>(options: Options<E>) {
   const capacity = options.capacity ?? 1000
   const rate = options.ratePerMinute ?? 120
   const timeout = options.timeoutMs ?? 1000
+  const pendingCapacity = options.pendingCapacity ?? 32
+  const pendingTimeoutMs = options.pendingTimeoutMs ?? 5000
+  if(!bounded(pendingCapacity,256)||!bounded(pendingTimeoutMs,30000))throw new Error('LOG_INVALID_CONFIG')
   const retention = options.retentionMs
   const revision = options.policyRevision
   // Snapshot provider references; callers must not mutate a composed trust boundary.
@@ -69,6 +72,7 @@ export function createLogging<E>(options: Options<E>) {
   let lastTime=-Infinity
   let active:Promise<Receipt>|undefined
   let activeAbort:AbortController|undefined
+  const pendingIntake:{start:()=>void;cancel:()=>void}[]=[]
   function time() {
     const t=options.now()
     if (!instant(t.instant) || !['verified','degraded','unknown'].includes(t.quality)) throw new Error('LOG_CLOCK')
@@ -196,13 +200,51 @@ export function createLogging<E>(options: Options<E>) {
       submitNormalised:(context:C,projection:unknown,occurrenceTime:string)=>submitIntake(()=>producer(context),projection,{occurrenceTime}),
     })
   }
-  function submitIntake(resolve:()=>Promise<Producer|null>,input:unknown,normalised?:{occurrenceTime:string}):Promise<Receipt> {
-    if(closed||closing||busy||lifecycleBusy) {drops++;return Promise.resolve(countReceipt({status:'unavailable',code:'LOG_BUSY'}))}
+  // Snapshot only bounded scalar input. Never retain an exception or an arbitrary attribute object.
+  function snapshotIntake(input:unknown,normalised?:{occurrenceTime:string}):unknown {
+    if(normalised){
+      if(!plain(input)||!fields(input,['schemaVersion','source','revision','code','category','messageKey','retry','outcome','severity','correlation','cause','field'])||input.schemaVersion!==1||!token(input.source)||!token(input.revision)||!token(input.code)||!['info','warning','error','critical'].includes(input.severity as string)||!instant(normalised.occurrenceTime)||(input.correlation!==undefined&&!token(input.correlation)))return null
+      return {schemaVersion:1,source:input.source,revision:input.revision,code:input.code,severity:input.severity,correlation:input.correlation}
+    }
+    const code=diagnosticCode(input)
+    if(!code||!plain(input))return null
+    const attrs=input.attributes
+    if(attrs!==undefined&&(!plain(attrs)||Reflect.ownKeys(attrs).length>16))return null
+    return validateDiagnostic(input,{source:'snapshot',code,purpose:'snapshot',attributes:attrs===undefined?[]:Object.keys(attrs)})
+  }
+  function refuseIntake(code:string):Receipt {
+    drops++
+    return countReceipt({status:'unavailable',code})
+  }
+  function advanceIntake() {
+    if(closed||closing){for(const entry of pendingIntake.splice(0))entry.cancel();return}
+    if(!busy&&!lifecycleBusy)pendingIntake.shift()?.start()
+  }
+  function runIntake(resolve:()=>Promise<Producer|null>,input:unknown,normalised?:{occurrenceTime:string}):Promise<Receipt> {
     busy=true;activeSince=performance.now()
     let scopeKey:string|undefined
-    const task=perform(resolve,input,key=>{scopeKey=key},normalised).then(receipt=>countReceipt(scopeKey===undefined?receipt:countScoped(scopeKey,receipt))).finally(()=>{busy=false;active=undefined;activeSince=null})
+    const task=perform(resolve,input,key=>{scopeKey=key},normalised).then(receipt=>countReceipt(scopeKey===undefined?receipt:countScoped(scopeKey,receipt))).finally(()=>{busy=false;active=undefined;activeSince=null;advanceIntake()})
     active=task
     return task
+  }
+  function submitIntake(resolve:()=>Promise<Producer|null>,input:unknown,normalised?:{occurrenceTime:string}):Promise<Receipt> {
+    if(closed||closing||lifecycleBusy)return Promise.resolve(refuseIntake('LOG_BUSY'))
+    if(busy&&pendingIntake.length>=pendingCapacity)return Promise.resolve(refuseIntake('LOG_QUEUE_FULL'))
+    let snapshot:unknown
+    try{snapshot=snapshotIntake(input,normalised)}catch{snapshot=null}
+    if(!snapshot)return Promise.resolve(countReceipt({status:'rejected',code:'LOG_INVALID'}))
+    if(!busy)return runIntake(resolve,snapshot,normalised)
+    return new Promise<Receipt>(settle=>{
+      const entry={
+        start:()=>{clearTimeout(timer);void runIntake(resolve,snapshot,normalised).then(settle)},
+        cancel:()=>{clearTimeout(timer);settle(refuseIntake('LOG_BUSY'))},
+      }
+      const timer=setTimeout(()=>{
+        const index=pendingIntake.indexOf(entry)
+        if(index>=0){pendingIntake.splice(index,1);settle(refuseIntake('LOG_QUEUE_TIMEOUT'))}
+      },pendingTimeoutMs)
+      pendingIntake.push(entry)
+    })
   }
   function snapshotQuery(q:DiagnosticQuery):DiagnosticQuery|null {
     if(!plain(q)||!fields(q,['tenantId','source','from','to','limit','offset','severity','code','correlation','id']))return null
@@ -668,7 +710,7 @@ export function createLogging<E>(options: Options<E>) {
     finally{endLifecycle()}
   }
   function close() {
-    closing=true;closed=true;activeAbort?.abort();lifecycleAbort?.abort();relayAbort?.abort();rows.length=0;buckets.clear()
+    closing=true;closed=true;advanceIntake();activeAbort?.abort();lifecycleAbort?.abort();relayAbort?.abort();rows.length=0;buckets.clear()
   }
   async function shutdown() {
     close()
@@ -680,5 +722,11 @@ export function createLogging<E>(options: Options<E>) {
       return await Promise.race([Promise.allSettled(pending).then(()=>({status:'completed' as const})),new Promise<{status:'uncertain'}>(resolve=>{timer=setTimeout(()=>resolve({status:'uncertain'}),timeout)})])
     } finally {if(timer!==undefined)clearTimeout(timer)}
   }
-  return {readSources,recoverDelivery,maintainRetirement,journalHealth,runProviderLifecycle,changePolicy,maintainJournal,maintainRetention,relayLifecycle,submit,submitNormalised,bindProducer,readDiagnostics,readDeliveryState,readEffectivePolicy,readPipelineHealth,exportDiagnostics,eraseDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'erase',target,requestId),restrictDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'restrict',target,requestId),hostHealth:()=>({state:closed||quarantined.size?'degraded' as const:(busy||lifecycleBusy||relayBusy)?'busy' as const:'unknown' as const,lastDelivery,drops,uncertain,sinkObservationFailures,buffered:rows.length,intake:{...intake},activeIntake:busy?1:0,activeAgeMs:activeSince===null?null:Math.max(0,performance.now()-activeSince),retainedProcessLocal:rows.length,storage:store?'durable' as const:'process-local' as const,quarantined:[...quarantined]}),close,shutdown}
+  const tasks:{name:string;every:number;run:()=>Promise<unknown>}[]=[]
+  if(store&&options.retentionAuthority)tasks.push({name:'logging.retention',every:60000,run:()=>maintainRetention()})
+  if(journal?.maintenance&&journalRetention)tasks.push({name:'logging.journal',every:60000,run:()=>maintainJournal()})
+  if(store&&journal?.retirementCandidates&&journal.retire&&options.retirementAuthority)tasks.push({name:'logging.retirement',every:60000,run:()=>maintainRetirement()})
+  const publisher=options.publishLifecycle
+  if(journal&&publisher)tasks.push({name:'logging.relay',every:5000,run:()=>relayLifecycle(publisher)})
+  return {tasks:Object.freeze(tasks.map(task=>Object.freeze(task))),readSources,recoverDelivery,maintainRetirement,journalHealth,runProviderLifecycle,changePolicy,maintainJournal,maintainRetention,relayLifecycle,submit,submitNormalised,bindProducer,readDiagnostics,readDeliveryState,readEffectivePolicy,readPipelineHealth,exportDiagnostics,eraseDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'erase',target,requestId),restrictDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'restrict',target,requestId),hostHealth:()=>({state:closed||quarantined.size?'degraded' as const:(busy||lifecycleBusy||relayBusy)?'busy' as const:'unknown' as const,lastDelivery,drops,uncertain,sinkObservationFailures,buffered:rows.length,intake:{...intake},activeIntake:busy?1:0,pendingIntake:pendingIntake.length,pendingCapacity,activeAgeMs:activeSince===null?null:Math.max(0,performance.now()-activeSince),retainedProcessLocal:rows.length,storage:store?'durable' as const:'process-local' as const,quarantined:[...quarantined]}),close,shutdown}
 }

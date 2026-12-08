@@ -349,6 +349,9 @@ export type Options<E> = {
     purposeRetention?: Readonly<Record<string, number>>;
     ratePerMinute?: number;
     timeoutMs?: number;
+    pendingCapacity?: number;
+    pendingTimeoutMs?: number;
+    publishLifecycle?: LifecyclePublisher;
     externalSinks?: readonly ExternalSink[];
     lifecycleJournal?: LifecycleJournal;
     /** Explicit isolated fixture mode; forbidden in production. */

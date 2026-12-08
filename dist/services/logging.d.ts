@@ -1,5 +1,10 @@
 import type { Options, Producer, DiagnosticPublisher, Delivery, Diagnostic, Receipt, DiagnosticQuery, Policy, LifecycleTarget, LifecycleResult, ExportResult, LifecyclePublisher, ProviderLifecycleRequest, ProviderLifecycleResult, PolicyChange, PolicyChangeResult, DeliveryRecoveryRequest, DeliveryRecoveryResult } from '../contracts/types.ts';
 export declare function createLogging<E>(options: Options<E>): {
+    tasks: readonly Readonly<{
+        name: string;
+        every: number;
+        run: () => Promise<unknown>;
+    }>[];
     readSources: (event: E, scope: {
         tenantId: string;
     }) => Promise<{
@@ -237,6 +242,8 @@ export declare function createLogging<E>(options: Options<E>): {
             uncertain: number;
         };
         activeIntake: number;
+        pendingIntake: number;
+        pendingCapacity: number;
         activeAgeMs: number | null;
         retainedProcessLocal: number;
         storage: "durable" | "process-local";

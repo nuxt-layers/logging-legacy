@@ -159,3 +159,45 @@ test('retained backlog is qualified and uses Clock quality for age',async()=>{
   assert.equal(result.oldestBacklogAgeMs,null)
  }
 })
+
+
+test('bounded FIFO admits concurrent diagnostics, snapshots input and reports overload',async()=>{
+ let release!:()=>void,entered!:()=>void
+ const gate=new Promise<void>(r=>{release=r}),ready=new Promise<void>(r=>{entered=r})
+ let calls=0
+ const service=setup({pendingCapacity:2,localSink:{write:async()=>{if(++calls===1){entered();await gate}return 'delivered'}}})
+ const first=service.submit(event,diagnostic)
+ await ready
+ const mutable={...diagnostic,attributes:{latency:7}}
+ const second=service.submit(event,mutable)
+ const third=service.submit({...event,tenantId:'b'},diagnostic)
+ mutable.attributes.latency=99
+ assert.equal(service.hostHealth().pendingIntake,2)
+ assert.equal((await service.submit(event,diagnostic)).code,'LOG_QUEUE_FULL')
+ release()
+ assert.deepEqual((await Promise.all([first,second,third])).map(r=>r.status),['accepted','accepted','accepted'])
+ const q={tenantId:'a',source:'worker',from:stamp,to:stamp,limit:10}
+ assert.ok((await service.readDiagnostics(event,q)).records.some(r=>r.attributes.latency===7))
+ assert.equal(service.hostHealth().pendingIntake,0)
+ assert.equal(service.hostHealth().intake.accepted,3)
+})
+test('queued diagnostics time out without delivery; shutdown settles queued receipts',async()=>{
+ let release!:()=>void,entered!:()=>void
+ const gate=new Promise<void>(r=>{release=r}),ready=new Promise<void>(r=>{entered=r})
+ let calls=0
+ const service=setup({pendingTimeoutMs:5,localSink:{write:async()=>{calls++;entered();await gate;return 'delivered'}}})
+ const first=service.submit(event,diagnostic)
+ await ready
+ assert.equal((await service.submit(event,diagnostic)).code,'LOG_QUEUE_TIMEOUT')
+ const queued=service.submit(event,diagnostic)
+ service.close()
+ assert.equal((await queued).code,'LOG_BUSY')
+ release()
+ await first
+ assert.equal(calls,1)
+ assert.equal(service.hostHealth().pendingIntake,0)
+})
+test('unqualified fixture does not advertise maintenance or relay tasks',()=>{
+ assert.deepEqual(setup().tasks,[])
+ assert.throws(()=>setup({pendingCapacity:257}),/LOG_INVALID_CONFIG/)
+})

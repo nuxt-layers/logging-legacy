@@ -4,6 +4,10 @@ export function createLogging(options) {
     const capacity = options.capacity ?? 1000;
     const rate = options.ratePerMinute ?? 120;
     const timeout = options.timeoutMs ?? 1000;
+    const pendingCapacity = options.pendingCapacity ?? 32;
+    const pendingTimeoutMs = options.pendingTimeoutMs ?? 5000;
+    if (!bounded(pendingCapacity, 256) || !bounded(pendingTimeoutMs, 30000))
+        throw new Error('LOG_INVALID_CONFIG');
     const retention = options.retentionMs;
     const revision = options.policyRevision;
     // Snapshot provider references; callers must not mutate a composed trust boundary.
@@ -78,6 +82,7 @@ export function createLogging(options) {
     let lastTime = -Infinity;
     let active;
     let activeAbort;
+    const pendingIntake = [];
     function time() {
         const t = options.now();
         if (!instant(t.instant) || !['verified', 'degraded', 'unknown'].includes(t.quality))
@@ -278,17 +283,72 @@ export function createLogging(options) {
             submitNormalised: (context, projection, occurrenceTime) => submitIntake(() => producer(context), projection, { occurrenceTime }),
         });
     }
-    function submitIntake(resolve, input, normalised) {
-        if (closed || closing || busy || lifecycleBusy) {
-            drops++;
-            return Promise.resolve(countReceipt({ status: 'unavailable', code: 'LOG_BUSY' }));
+    // Snapshot only bounded scalar input. Never retain an exception or an arbitrary attribute object.
+    function snapshotIntake(input, normalised) {
+        if (normalised) {
+            if (!plain(input) || !fields(input, ['schemaVersion', 'source', 'revision', 'code', 'category', 'messageKey', 'retry', 'outcome', 'severity', 'correlation', 'cause', 'field']) || input.schemaVersion !== 1 || !token(input.source) || !token(input.revision) || !token(input.code) || !['info', 'warning', 'error', 'critical'].includes(input.severity) || !instant(normalised.occurrenceTime) || (input.correlation !== undefined && !token(input.correlation)))
+                return null;
+            return { schemaVersion: 1, source: input.source, revision: input.revision, code: input.code, severity: input.severity, correlation: input.correlation };
         }
+        const code = diagnosticCode(input);
+        if (!code || !plain(input))
+            return null;
+        const attrs = input.attributes;
+        if (attrs !== undefined && (!plain(attrs) || Reflect.ownKeys(attrs).length > 16))
+            return null;
+        return validateDiagnostic(input, { source: 'snapshot', code, purpose: 'snapshot', attributes: attrs === undefined ? [] : Object.keys(attrs) });
+    }
+    function refuseIntake(code) {
+        drops++;
+        return countReceipt({ status: 'unavailable', code });
+    }
+    function advanceIntake() {
+        if (closed || closing) {
+            for (const entry of pendingIntake.splice(0))
+                entry.cancel();
+            return;
+        }
+        if (!busy && !lifecycleBusy)
+            pendingIntake.shift()?.start();
+    }
+    function runIntake(resolve, input, normalised) {
         busy = true;
         activeSince = performance.now();
         let scopeKey;
-        const task = perform(resolve, input, key => { scopeKey = key; }, normalised).then(receipt => countReceipt(scopeKey === undefined ? receipt : countScoped(scopeKey, receipt))).finally(() => { busy = false; active = undefined; activeSince = null; });
+        const task = perform(resolve, input, key => { scopeKey = key; }, normalised).then(receipt => countReceipt(scopeKey === undefined ? receipt : countScoped(scopeKey, receipt))).finally(() => { busy = false; active = undefined; activeSince = null; advanceIntake(); });
         active = task;
         return task;
+    }
+    function submitIntake(resolve, input, normalised) {
+        if (closed || closing || lifecycleBusy)
+            return Promise.resolve(refuseIntake('LOG_BUSY'));
+        if (busy && pendingIntake.length >= pendingCapacity)
+            return Promise.resolve(refuseIntake('LOG_QUEUE_FULL'));
+        let snapshot;
+        try {
+            snapshot = snapshotIntake(input, normalised);
+        }
+        catch {
+            snapshot = null;
+        }
+        if (!snapshot)
+            return Promise.resolve(countReceipt({ status: 'rejected', code: 'LOG_INVALID' }));
+        if (!busy)
+            return runIntake(resolve, snapshot, normalised);
+        return new Promise(settle => {
+            const entry = {
+                start: () => { clearTimeout(timer); void runIntake(resolve, snapshot, normalised).then(settle); },
+                cancel: () => { clearTimeout(timer); settle(refuseIntake('LOG_BUSY')); },
+            };
+            const timer = setTimeout(() => {
+                const index = pendingIntake.indexOf(entry);
+                if (index >= 0) {
+                    pendingIntake.splice(index, 1);
+                    settle(refuseIntake('LOG_QUEUE_TIMEOUT'));
+                }
+            }, pendingTimeoutMs);
+            pendingIntake.push(entry);
+        });
     }
     function snapshotQuery(q) {
         if (!plain(q) || !fields(q, ['tenantId', 'source', 'from', 'to', 'limit', 'offset', 'severity', 'code', 'correlation', 'id']))
@@ -1017,6 +1077,7 @@ export function createLogging(options) {
     function close() {
         closing = true;
         closed = true;
+        advanceIntake();
         activeAbort?.abort();
         lifecycleAbort?.abort();
         relayAbort?.abort();
@@ -1038,5 +1099,15 @@ export function createLogging(options) {
                 clearTimeout(timer);
         }
     }
-    return { readSources, recoverDelivery, maintainRetirement, journalHealth, runProviderLifecycle, changePolicy, maintainJournal, maintainRetention, relayLifecycle, submit, submitNormalised, bindProducer, readDiagnostics, readDeliveryState, readEffectivePolicy, readPipelineHealth, exportDiagnostics, eraseDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'erase', target, requestId), restrictDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'restrict', target, requestId), hostHealth: () => ({ state: closed || quarantined.size ? 'degraded' : (busy || lifecycleBusy || relayBusy) ? 'busy' : 'unknown', lastDelivery, drops, uncertain, sinkObservationFailures, buffered: rows.length, intake: { ...intake }, activeIntake: busy ? 1 : 0, activeAgeMs: activeSince === null ? null : Math.max(0, performance.now() - activeSince), retainedProcessLocal: rows.length, storage: store ? 'durable' : 'process-local', quarantined: [...quarantined] }), close, shutdown };
+    const tasks = [];
+    if (store && options.retentionAuthority)
+        tasks.push({ name: 'logging.retention', every: 60000, run: () => maintainRetention() });
+    if (journal?.maintenance && journalRetention)
+        tasks.push({ name: 'logging.journal', every: 60000, run: () => maintainJournal() });
+    if (store && journal?.retirementCandidates && journal.retire && options.retirementAuthority)
+        tasks.push({ name: 'logging.retirement', every: 60000, run: () => maintainRetirement() });
+    const publisher = options.publishLifecycle;
+    if (journal && publisher)
+        tasks.push({ name: 'logging.relay', every: 5000, run: () => relayLifecycle(publisher) });
+    return { tasks: Object.freeze(tasks.map(task => Object.freeze(task))), readSources, recoverDelivery, maintainRetirement, journalHealth, runProviderLifecycle, changePolicy, maintainJournal, maintainRetention, relayLifecycle, submit, submitNormalised, bindProducer, readDiagnostics, readDeliveryState, readEffectivePolicy, readPipelineHealth, exportDiagnostics, eraseDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'erase', target, requestId), restrictDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'restrict', target, requestId), hostHealth: () => ({ state: closed || quarantined.size ? 'degraded' : (busy || lifecycleBusy || relayBusy) ? 'busy' : 'unknown', lastDelivery, drops, uncertain, sinkObservationFailures, buffered: rows.length, intake: { ...intake }, activeIntake: busy ? 1 : 0, pendingIntake: pendingIntake.length, pendingCapacity, activeAgeMs: activeSince === null ? null : Math.max(0, performance.now() - activeSince), retainedProcessLocal: rows.length, storage: store ? 'durable' : 'process-local', quarantined: [...quarantined] }), close, shutdown };
 }

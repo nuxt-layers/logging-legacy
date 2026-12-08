@@ -32,6 +32,8 @@ All settings are composition options; no core environment variables.
 | capacity | 1000; 1–10000 | Maximum retained records and rate-bucket cardinality |
 | ratePerMinute | 120; 1–10000 | Admission limit per trusted tenant/source per UTC minute |
 | timeoutMs | 1000; 1–30000 | Per sink attempt and shutdown wait bound |
+| pendingCapacity | 32; 1–256 | Maximum queued submissions, excluding the active submission |
+| pendingTimeoutMs | 5000; 1–30000 | Maximum wait for queued admission |
 | retentionMs | Required; 1–2592000000 | Receipt-age expiry in the configured diagnostic store; not provider retention |
 | policyRevision | Required identifier | Deployment policy provenance |
 | rules | Required array, up to 10000 | Deployment admission and routing maxima |
@@ -321,7 +323,9 @@ Receipt.status and code:
 | rejected | LOG_INVALID | Invalid envelope or attributes |
 | rejected | LOG_FILTERED | Severity or sampling exclusion |
 | throttled | LOG_RATE | Admission rate/cardinality exceeded |
-| unavailable | LOG_BUSY | Closed, closing or another submission active |
+| unavailable | LOG_BUSY | Closed, closing or protected lifecycle operation active |
+| unavailable | LOG_QUEUE_FULL | Bounded pending queue exhausted |
+| unavailable | LOG_QUEUE_TIMEOUT | Pending admission wait expired; no submission performed |
 | unavailable | LOG_CAPACITY | History full or shutdown in progress |
 | unavailable | LOG_POLICY_UNAVAILABLE | Effective policy missing |
 | unavailable | LOG_SINK_REFUSED | Local sink confirmed no write |
@@ -460,6 +464,10 @@ The protected HTTP operations `delivery.retry` and `delivery.reconcile` require 
 
 ## You will hit this
 
-Identifiers use ASCII alphanumeric first character, then up to 95 alphanumeric/underscore/dot/colon/hyphen characters. Syntax is not proof of safe provenance. UTC timestamps use YYYY-MM-DDTHH:mm:ss[.SSS]Z with 1–3 optional fractional digits. Only one submission in flight; concurrent calls receive unavailable. Policy sampling uses the tenant/source minute admission counter. Expiry is lazy on submit/read; history is not durable unless diagnosticStore is configured; provider retention is independent. Shutdown and local uncertainty do not prove write reversal. Never use this subset for regulated retention, evidence custody or legal hold fulfilment.
+Identifiers use ASCII alphanumeric first character, then up to 95 alphanumeric/underscore/dot/colon/hyphen characters. Syntax is not proof of safe provenance. UTC timestamps use YYYY-MM-DDTHH:mm:ss[.SSS]Z with 1–3 optional fractional digits. One active submission plus a bounded process-local FIFO; queued requests retain only bounded diagnostic snapshots and trusted execution context, expire without processing at the configured wait limit, and are rejected on shutdown. A queued request is not yet accepted or persisted. The active submission still performs sink delivery serially; provider latency remains a deployment constraint. The host must bound trusted caller/policy latency. Policy sampling uses the tenant/source minute admission counter. Expiry is lazy on submit/read; history is not durable unless diagnosticStore is configured; provider retention is independent. Shutdown and local uncertainty do not prove write reversal. Never use this subset for regulated retention, evidence custody or legal hold fulfilment.
 
 Compatibility: version 1 envelope and named receipt categories/codes are the current development contract; no released compatibility assurance. Breaking field, result or semantic changes require coordinated contract revision and affected consumer acceptance. Local implementation verification at 18d4d85 passed 47 tests, typecheck, build, contract and composition checks. Independent consumer acceptance and final CI remain pending.
+
+### Owned maintenance tasks
+
+The service exposes a read-only `tasks` array of `{name,every,run}` entries for the host's existing scheduler; `every` is milliseconds. Logging supplies task names, bounded batch operations and default cadence. Retention, journal maintenance and retirement tasks are present only with their existing required store/authority ports. Supply `publishLifecycle` for the optional relay task (durable downstream acknowledgement required). Register these tasks once with the host scheduler; no internal timers or invented authority. An unavailable/uncertain task result is not success. Host health exposes pending intake depth/capacity separately from retained records; no tenant receives global queue state.
