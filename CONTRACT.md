@@ -196,6 +196,9 @@ export type Options<E> = {
   purposeRetention?: Readonly<Record<string,number>>
   ratePerMinute?: number
   timeoutMs?: number
+  pendingCapacity?: number
+  pendingTimeoutMs?: number
+  publishLifecycle?: LifecyclePublisher
   externalSinks?: readonly ExternalSink[]
   lifecycleJournal?: LifecycleJournal
   /** Explicit isolated fixture mode; forbidden in production. */
@@ -226,7 +229,7 @@ Host responsibilities:
 
 `readSources(event, {tenantId})` (HTTP operation `sources`) returns `{status, sources}` with completed/rejected/unavailable status and sorted authorised source identifiers from effective deployment policy; it applies `logging.read` per source. No cross-tenant enumeration or wildcard scope. Empty results do not establish absence of diagnostics.
 
-Server only; no browser-facing API. The service type can be derived publicly as ReturnType<typeof createLogging<E>>. Its callable surface is:
+The full in-process service is server-only; the authorised HTTP client exposes a restricted subset. The service type can be derived publicly as ReturnType<typeof createLogging<E>>. Its callable surface is:
 
 ```ts
 type QueryFailure = { status: 'rejected' | 'unavailable'; records: never[] }
@@ -248,6 +251,8 @@ type HostHealth = {
   buffered: number
   intake: Record<Receipt['status'],number>
   activeIntake: number
+  pendingIntake: number
+  pendingCapacity: number
   activeAgeMs: number | null
   retainedProcessLocal: number
   storage: 'durable' | 'process-local'
@@ -474,4 +479,8 @@ The service exposes a read-only `tasks` array of `{name,every,run}` entries for 
 
 ### Typed Nuxt client
 
-Import `useLoggingClient` from `@nuxt-layers/logging/nuxt/client` in Nuxt client code. Its `request` method accepts the discriminated `LoggingRequest` input and returns the corresponding service result type; an optional AbortSignal cancels the client wait, not a server mutation. It owns the request marker and transport path. The standard GUI and route guard consume this same client. Server validation and authorisation remain mandatory. Existing direct HTTP callers retain the operation envelope; the response and error semantics are unchanged. Explicit API enablement does not yet register a remote diagnostic producer endpoint. Presentation-disabled route registration and remapping still require verification and correction; do not interpret the current access guard as complete absence.
+Import `useLoggingClient` from `@nuxt-layers/logging/nuxt/client` in Nuxt client code. Its `request` method accepts the discriminated `LoggingRequest` input and returns the corresponding service result type; an optional AbortSignal cancels the client wait, not a server mutation. It owns the request marker and transport path. The standard GUI and route guard consume this same client. Server validation and authorisation remain mandatory. Existing direct HTTP callers retain the operation envelope; the response and error semantics are unchanged. A separately enabled server producer endpoint is described below. Presentation-disabled route registration and remapping still require verification and correction; do not interpret the current access guard as complete absence.
+
+### Optional server producer HTTP API
+
+Set private runtimeConfig.logging.producerApi=true and supply the Nuxt composition option resolveHttpProducer(event), an independently authenticated server credential binding returning the declared Producer or null. This binding is not the browser caller resolver. POST /api/logging/diagnostic with application/json, x-logging-request: 1 and a version-1 native Diagnostic as the entire body; the producer identity is established only by that trusted resolver. Browser Origin or Sec-Fetch-Site headers are refused; these headers are defence-in-depth, never authentication. The core independently enforces source/tenant authorisation, admission, sanitisation and policy. A valid authenticated request returns the normal Receipt; disabled 404, missing/denied credential 401, unconfigured binding 503, bounded transport admission 429, unsafe transport 403/413 and malformed JSON 400. No raw error projection, browser intake or privileged service methods are added to this transport. Host supplies service credential verification, bounded verification latency, TLS/ingress controls and scoped authorisation. Default disabled. Never enable with a synthetic identity outside isolated acceptance.

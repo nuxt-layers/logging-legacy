@@ -1,18 +1,23 @@
 import type { H3Event } from 'h3'
-import { createLogging, type Options } from '../../dist/index.js'
+import { createLogging, type Options, type Producer, type Diagnostic, type Receipt } from '../../dist/index.js'
 import { postgresLoggingOptions, type LoggingPool, type PostgresLoggingOptions } from '../logging/adapters/postgres.mjs'
 
 type Service = ReturnType<typeof createLogging<H3Event>>
+export type HttpProducerBinding = { resolveHttpProducer?: (event:H3Event)=>Promise<Producer|null> }
+export type NuxtLoggingOptions = Options<H3Event> & HttpProducerBinding
+export type NuxtPostgresLoggingOptions = PostgresLoggingOptions<H3Event> & HttpProducerBinding
 type HttpState = { resolveCaller: Options<H3Event>['resolveCaller']; minute: number; total: number; callers: Map<string, number> }
 const instances = new WeakMap<object, Service>()
 const httpStates = new WeakMap<object, HttpState>()
+const producerStates = new WeakMap<object,{resolve:(event:H3Event)=>Promise<Producer|null>;minute:number;total:number;active:number}>()
 
 /** Compose once per Nitro application. Never expose these registries to client code. */
-export function provideLogging(app: object, options: Options<H3Event>): Service {
+export function provideLogging(app: object, options: NuxtLoggingOptions): Service {
   if (instances.has(app)) throw new Error('LOG_ALREADY_COMPOSED')
   const service = createLogging(options)
   instances.set(app, service)
   httpStates.set(app, { resolveCaller: options.resolveCaller, minute: -1, total: 0, callers: new Map() })
+  if(options.resolveHttpProducer)producerStates.set(app,{resolve:options.resolveHttpProducer,minute:-1,total:0,active:0})
   return service
 }
 
@@ -20,7 +25,7 @@ export function provideLogging(app: object, options: Options<H3Event>): Service 
 export async function providePostgresLogging(
   app: object,
   pool: LoggingPool,
-  options: PostgresLoggingOptions<H3Event>,
+  options: NuxtPostgresLoggingOptions,
 ): Promise<Service> {
   if (instances.has(app)) throw new Error('LOG_ALREADY_COMPOSED')
   return provideLogging(app, await postgresLoggingOptions(pool, options))
@@ -51,6 +56,7 @@ export function closeLogging(app: object): void {
   instances.get(app)?.close()
   instances.delete(app)
   httpStates.delete(app)
+  producerStates.delete(app)
 }
 
 /** Nitro lifecycle mechanics stay in Logging. The host optionally transfers responsibility
@@ -58,7 +64,7 @@ export function closeLogging(app: object): void {
 export async function composePostgresLogging(
   app: { hooks: { hook(name: 'close', callback: () => Promise<void>): unknown } },
   pool: LoggingPool,
-  options: PostgresLoggingOptions<H3Event>,
+  options: NuxtPostgresLoggingOptions,
   release?: () => Promise<void>,
 ): Promise<Service> {
   if (instances.has(app)) throw new Error('LOG_ALREADY_COMPOSED')
@@ -91,4 +97,23 @@ export async function readLoggingPresentationScope(app: object, event: H3Event) 
     if (!result.sources.length) return { status: 'rejected' as const }
     return { status: 'completed' as const, tenantId: caller.tenantId, sources: result.sources }
   } catch { return { status: 'unavailable' as const } }
+}
+
+/** Separate, opt-in server producer transport; browser caller credentials confer no producer authority. */
+export async function submitLoggingHttp(app:object,event:H3Event,input:unknown):Promise<{statusCode:200|401|429|503;receipt?:Receipt}> {
+  const state=producerStates.get(app),service=getLogging(app)
+  if(!state||!service)return {statusCode:503}
+  const minute=Math.floor(Date.now()/60000)
+  if(minute!==state.minute){state.minute=minute;state.total=0}
+  if(++state.total>600||state.active>=32)return {statusCode:429}
+  state.active++
+  try {
+    let producer:Producer|null
+    try{producer=await state.resolve(event)}catch{return {statusCode:401}}
+    if(!producer)return {statusCode:401}
+    // The trusted resolver, never the request body, selects source and tenant.
+    let bound
+    try{bound=service.bindProducer(producer.source,async()=>producer)}catch{return {statusCode:401}}
+    return {statusCode:200,receipt:await bound.submit(null,input as Diagnostic)}
+  }finally{state.active--}
 }
