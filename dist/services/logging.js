@@ -125,9 +125,9 @@ export function createLogging(options) {
         catch { }
         sinkObservationFailures = Math.min(Number.MAX_SAFE_INTEGER, sinkObservationFailures + 1);
     }
-    async function perform(event, input, scope, normalised) {
+    async function perform(resolve, input, scope, normalised) {
         try {
-            const producer = await options.resolveProducer(event);
+            const producer = await resolve();
             if (!producer || !token(producer.tenantId) || !token(producer.source) || (await options.decide(producer, 'logging.submit', { tenantId: producer.tenantId, source: producer.source })).allowed !== true)
                 return { status: 'rejected', code: 'LOG_DENIED' };
             scope(JSON.stringify([producer.tenantId, producer.source]));
@@ -260,12 +260,25 @@ export function createLogging(options) {
         }
     }
     function submit(event, input) {
-        return submitIntake(event, input);
+        return submitIntake(() => options.resolveProducer(event), input);
     }
     function submitNormalised(event, projection, occurrenceTime) {
-        return submitIntake(event, projection, { occurrenceTime });
+        return submitIntake(() => options.resolveProducer(event), projection, { occurrenceTime });
     }
-    function submitIntake(event, input, normalised) {
+    // Only the composition root receives this factory. Producers receive the narrow bound port.
+    function bindProducer(source, resolve) {
+        if (!token(source) || typeof resolve !== 'function' || ![...floors.values()].some(rule => rule.source === source))
+            throw new Error('LOG_INVALID_CONFIG');
+        async function producer(context) {
+            const identity = await resolve(context);
+            return identity?.source === source ? identity : null;
+        }
+        return Object.freeze({
+            submit: (context, diagnostic) => submitIntake(() => producer(context), diagnostic),
+            submitNormalised: (context, projection, occurrenceTime) => submitIntake(() => producer(context), projection, { occurrenceTime }),
+        });
+    }
+    function submitIntake(resolve, input, normalised) {
         if (closed || closing || busy || lifecycleBusy) {
             drops++;
             return Promise.resolve(countReceipt({ status: 'unavailable', code: 'LOG_BUSY' }));
@@ -273,7 +286,7 @@ export function createLogging(options) {
         busy = true;
         activeSince = performance.now();
         let scopeKey;
-        const task = perform(event, input, key => { scopeKey = key; }, normalised).then(receipt => countReceipt(scopeKey === undefined ? receipt : countScoped(scopeKey, receipt))).finally(() => { busy = false; active = undefined; activeSince = null; });
+        const task = perform(resolve, input, key => { scopeKey = key; }, normalised).then(receipt => countReceipt(scopeKey === undefined ? receipt : countScoped(scopeKey, receipt))).finally(() => { busy = false; active = undefined; activeSince = null; });
         active = task;
         return task;
     }
@@ -1025,5 +1038,5 @@ export function createLogging(options) {
                 clearTimeout(timer);
         }
     }
-    return { readSources, recoverDelivery, maintainRetirement, journalHealth, runProviderLifecycle, changePolicy, maintainJournal, maintainRetention, relayLifecycle, submit, submitNormalised, readDiagnostics, readDeliveryState, readEffectivePolicy, readPipelineHealth, exportDiagnostics, eraseDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'erase', target, requestId), restrictDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'restrict', target, requestId), hostHealth: () => ({ state: closed || quarantined.size ? 'degraded' : (busy || lifecycleBusy || relayBusy) ? 'busy' : 'unknown', lastDelivery, drops, uncertain, sinkObservationFailures, buffered: rows.length, intake: { ...intake }, activeIntake: busy ? 1 : 0, activeAgeMs: activeSince === null ? null : Math.max(0, performance.now() - activeSince), retainedProcessLocal: rows.length, storage: store ? 'durable' : 'process-local', quarantined: [...quarantined] }), close, shutdown };
+    return { readSources, recoverDelivery, maintainRetirement, journalHealth, runProviderLifecycle, changePolicy, maintainJournal, maintainRetention, relayLifecycle, submit, submitNormalised, bindProducer, readDiagnostics, readDeliveryState, readEffectivePolicy, readPipelineHealth, exportDiagnostics, eraseDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'erase', target, requestId), restrictDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'restrict', target, requestId), hostHealth: () => ({ state: closed || quarantined.size ? 'degraded' : (busy || lifecycleBusy || relayBusy) ? 'busy' : 'unknown', lastDelivery, drops, uncertain, sinkObservationFailures, buffered: rows.length, intake: { ...intake }, activeIntake: busy ? 1 : 0, activeAgeMs: activeSince === null ? null : Math.max(0, performance.now() - activeSince), retainedProcessLocal: rows.length, storage: store ? 'durable' : 'process-local', quarantined: [...quarantined] }), close, shutdown };
 }

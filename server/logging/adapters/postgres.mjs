@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { createLogging } from '../../../dist/index.js'
 
 // All operations use a checked-out client, transaction-local configuration and one
 // schema-owned lock. No connection credentials or driver ownership in Logging.
@@ -347,4 +349,38 @@ function makeOperations(db,capacity) {
       }
     }
   }
+}
+
+/** Apply Logging-owned migrations with a separately provisioned migration connection. */
+export async function migrateLogging(pool) {
+  const sql = await readFile(new URL('../../../migrations/001-logging.sql', import.meta.url), 'utf8')
+  const client = await pool.connect()
+  let discard = false
+  try {
+    const { rows: [identity] } = await client.query("SELECT current_user AS role, current_setting('server_version_num')::integer AS version, (SELECT rolbypassrls OR rolsuper FROM pg_roles WHERE rolname=current_user) AS bypass")
+    if (!identity || identity.role !== 'nl_logging_migration' || identity.version < 180000 || identity.version >= 190000 || identity.bypass !== false) throw new Error('LOG_DATABASE_INCOMPATIBLE')
+    await client.query(sql)
+  } catch (error) {
+    try { await client.query('ROLLBACK') } catch { discard = true }
+    throw error
+  } finally { client.release(discard) }
+}
+
+/** Compose the owned PostgreSQL store and local durable read-back acknowledgement. */
+export async function postgresLoggingOptions(pool, options) {
+  const store = await createPostgresDiagnosticStore(pool)
+  return {
+    ...options,
+    fixtureMode: undefined,
+    lifecycleJournal: undefined,
+    diagnosticStore: store,
+    localSink: options.localSink ?? { async write(record) {
+      const persisted = await store.retentionRecord({ tenantId: record.tenantId, source: record.source, id: record.id })
+      return persisted?.id === record.id ? 'delivered' : 'refused'
+    } },
+  }
+}
+
+export async function createPostgresLogging(pool, options) {
+  return createLogging(await postgresLoggingOptions(pool, options))
 }

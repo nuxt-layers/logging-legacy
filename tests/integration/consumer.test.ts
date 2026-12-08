@@ -65,3 +65,40 @@ test('normalised intake shares authorisation, allowlists and sanitised record de
   service.close()
   assert.equal((await service.submitNormalised('trusted', projection, instant)).status, 'unavailable')
 })
+
+
+test('source-bound request and worker ports preserve trusted scope, policy and failure semantics', async () => {
+  const instant = '2026-11-26T00:00:00Z'
+  const service = createLogging<null>({
+    fixtureMode: true,
+    resolveCaller: async () => ({ tenantId: 'tenant-a', subjectId: 'operator', assurance: null }),
+    resolveProducer: async () => null,
+    decide: async (caller, action, resource) => ({ allowed: caller.tenantId === 'tenant-a' && resource.tenantId === caller.tenantId && (action === 'logging.read' || caller.subjectId === 'worker'), reason: 'fixture' }),
+    now: () => ({ instant, quality: 'unknown' }),
+    localSink: { write: async () => 'delivered' },
+    rules: ['source-a','source-b'].map(source => ({ source, code: 'operation.failed', attributes: ['attempt'], purpose: 'diagnostics' })),
+    policyRevision: 'v1', retentionMs: 1000,
+  })
+  const trusted = Object.freeze({ job: 'trusted' })
+  const port = service.bindProducer('source-a', async (context: object) => context === trusted ? { tenantId: 'tenant-a', source: 'source-a', subjectId: 'worker', assurance: null } : null)
+  const input = { version: 1, code: 'operation.failed', severity: 'error', occurrenceTime: instant, attributes: { attempt: 1 } } as const
+  assert.deepEqual(Object.keys(port).sort(), ['submit','submitNormalised'])
+  assert.ok(Object.isFrozen(port))
+  assert.throws(() => service.bindProducer('unknown', async () => null), /LOG_INVALID_CONFIG/)
+  assert.equal((await port.submit({ job: 'trusted' }, input)).code, 'LOG_DENIED')
+  assert.equal((await service.bindProducer('source-a', async () => ({ tenantId: 'tenant-a', source: 'source-b', subjectId: 'worker', assurance: null })).submit(null,input)).code,'LOG_DENIED')
+  assert.equal((await service.bindProducer('source-a', async () => ({ tenantId: 'tenant-b', source: 'source-a', subjectId: 'worker', assurance: null })).submit(null,input)).code,'LOG_DENIED')
+  assert.equal((await port.submit(trusted,{ ...input, attributes: { attempt: 1, private: 2 } })).code,'LOG_INVALID')
+  assert.equal((await service.bindProducer('source-a',async () => { throw Error('private provider detail') }).submit(null,input)).code,'LOG_PROVIDER')
+  const receipt = await port.submit(trusted,input)
+  assert.equal(receipt.status,'accepted')
+  const projection = { schemaVersion: 1, source: 'source-a', revision:'v1', code:'operation.failed', severity:'error', correlation:'job-1' }
+  assert.equal((await port.submitNormalised(trusted,{...projection,source:'source-b'},instant)).code,'LOG_INVALID')
+  assert.equal((await port.submitNormalised(trusted,projection,instant)).status,'accepted')
+  const rows = await service.readDiagnostics(null,{tenantId:'tenant-a',source:'source-a',from:instant,to:instant,limit:10})
+  assert.equal(rows.status,'completed')
+  assert.equal(rows.records.length,2)
+  assert.ok(rows.records.every(record => record.source === 'source-a' && record.tenantId === 'tenant-a'))
+  service.close()
+  assert.equal((await port.submit(trusted,input)).status,'unavailable')
+})

@@ -1,4 +1,4 @@
-import type { Options, RecordEntry, Delivery, Diagnostic, Receipt, DiagnosticQuery, DeliveryState, Policy, Caller, LifecycleTarget, LifecycleAction, LifecycleResult, ExportResult, LifecycleDecision, LifecyclePublisher, ProviderLifecycleRequest, ProviderLifecycleResult, PolicyChange, PolicyChangeResult, AccessResource, ExternalObservation, ExternalIntent, RetirementCandidate, DeliveryRecoveryRequest, DeliveryRecoveryResult, DeliveryRecoveryEvidence } from '../contracts/types.ts'
+import type { Options, Producer, DiagnosticPublisher, RecordEntry, Delivery, Diagnostic, Receipt, DiagnosticQuery, DeliveryState, Policy, Caller, LifecycleTarget, LifecycleAction, LifecycleResult, ExportResult, LifecycleDecision, LifecyclePublisher, ProviderLifecycleRequest, ProviderLifecycleResult, PolicyChange, PolicyChangeResult, AccessResource, ExternalObservation, ExternalIntent, RetirementCandidate, DeliveryRecoveryRequest, DeliveryRecoveryResult, DeliveryRecoveryEvidence } from '../contracts/types.ts'
 import { token, instant, bounded, levels, compileRules, effectiveRules, validateDiagnostic, diagnosticCode, plain, fields } from '../policy/validation.ts'
 import { deliver } from '../sinks/delivery.ts'
 
@@ -105,9 +105,9 @@ export function createLogging<E>(options: Options<E>) {
     }catch{}
     sinkObservationFailures=Math.min(Number.MAX_SAFE_INTEGER,sinkObservationFailures+1)
   }
-  async function perform(event:E,input:unknown,scope:(key:string)=>void,normalised?:{occurrenceTime:string}):Promise<Receipt> {
+  async function perform(resolve:()=>Promise<Producer|null>,input:unknown,scope:(key:string)=>void,normalised?:{occurrenceTime:string}):Promise<Receipt> {
     try {
-      const producer=await options.resolveProducer(event)
+      const producer=await resolve()
       if(!producer || !token(producer.tenantId) || !token(producer.source) || (await options.decide(producer,'logging.submit',{tenantId:producer.tenantId,source:producer.source})).allowed!==true) return {status:'rejected',code:'LOG_DENIED'}
       scope(JSON.stringify([producer.tenantId,producer.source]))
       const p=await policy(producer.tenantId,producer.source)
@@ -179,16 +179,28 @@ export function createLogging<E>(options: Options<E>) {
     finally {activeAbort=undefined}
   }
   function submit(event:E,input:Diagnostic):Promise<Receipt> {
-    return submitIntake(event,input)
+    return submitIntake(()=>options.resolveProducer(event),input)
   }
   function submitNormalised(event:E,projection:unknown,occurrenceTime:string):Promise<Receipt> {
-    return submitIntake(event,projection,{occurrenceTime})
+    return submitIntake(()=>options.resolveProducer(event),projection,{occurrenceTime})
   }
-  function submitIntake(event:E,input:unknown,normalised?:{occurrenceTime:string}):Promise<Receipt> {
+  // Only the composition root receives this factory. Producers receive the narrow bound port.
+  function bindProducer<C>(source:string,resolve:(context:C)=>Promise<Producer|null>):DiagnosticPublisher<C> {
+    if(!token(source)||typeof resolve!=='function'||![...floors.values()].some(rule=>rule.source===source))throw new Error('LOG_INVALID_CONFIG')
+    async function producer(context:C) {
+      const identity=await resolve(context)
+      return identity?.source===source?identity:null
+    }
+    return Object.freeze({
+      submit:(context:C,diagnostic:Diagnostic)=>submitIntake(()=>producer(context),diagnostic),
+      submitNormalised:(context:C,projection:unknown,occurrenceTime:string)=>submitIntake(()=>producer(context),projection,{occurrenceTime}),
+    })
+  }
+  function submitIntake(resolve:()=>Promise<Producer|null>,input:unknown,normalised?:{occurrenceTime:string}):Promise<Receipt> {
     if(closed||closing||busy||lifecycleBusy) {drops++;return Promise.resolve(countReceipt({status:'unavailable',code:'LOG_BUSY'}))}
     busy=true;activeSince=performance.now()
     let scopeKey:string|undefined
-    const task=perform(event,input,key=>{scopeKey=key},normalised).then(receipt=>countReceipt(scopeKey===undefined?receipt:countScoped(scopeKey,receipt))).finally(()=>{busy=false;active=undefined;activeSince=null})
+    const task=perform(resolve,input,key=>{scopeKey=key},normalised).then(receipt=>countReceipt(scopeKey===undefined?receipt:countScoped(scopeKey,receipt))).finally(()=>{busy=false;active=undefined;activeSince=null})
     active=task
     return task
   }
@@ -668,5 +680,5 @@ export function createLogging<E>(options: Options<E>) {
       return await Promise.race([Promise.allSettled(pending).then(()=>({status:'completed' as const})),new Promise<{status:'uncertain'}>(resolve=>{timer=setTimeout(()=>resolve({status:'uncertain'}),timeout)})])
     } finally {if(timer!==undefined)clearTimeout(timer)}
   }
-  return {readSources,recoverDelivery,maintainRetirement,journalHealth,runProviderLifecycle,changePolicy,maintainJournal,maintainRetention,relayLifecycle,submit,submitNormalised,readDiagnostics,readDeliveryState,readEffectivePolicy,readPipelineHealth,exportDiagnostics,eraseDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'erase',target,requestId),restrictDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'restrict',target,requestId),hostHealth:()=>({state:closed||quarantined.size?'degraded' as const:(busy||lifecycleBusy||relayBusy)?'busy' as const:'unknown' as const,lastDelivery,drops,uncertain,sinkObservationFailures,buffered:rows.length,intake:{...intake},activeIntake:busy?1:0,activeAgeMs:activeSince===null?null:Math.max(0,performance.now()-activeSince),retainedProcessLocal:rows.length,storage:store?'durable' as const:'process-local' as const,quarantined:[...quarantined]}),close,shutdown}
+  return {readSources,recoverDelivery,maintainRetirement,journalHealth,runProviderLifecycle,changePolicy,maintainJournal,maintainRetention,relayLifecycle,submit,submitNormalised,bindProducer,readDiagnostics,readDeliveryState,readEffectivePolicy,readPipelineHealth,exportDiagnostics,eraseDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'erase',target,requestId),restrictDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'restrict',target,requestId),hostHealth:()=>({state:closed||quarantined.size?'degraded' as const:(busy||lifecycleBusy||relayBusy)?'busy' as const:'unknown' as const,lastDelivery,drops,uncertain,sinkObservationFailures,buffered:rows.length,intake:{...intake},activeIntake:busy?1:0,activeAgeMs:activeSince===null?null:Math.max(0,performance.now()-activeSince),retainedProcessLocal:rows.length,storage:store?'durable' as const:'process-local' as const,quarantined:[...quarantined]}),close,shutdown}
 }

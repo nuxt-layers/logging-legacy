@@ -5,6 +5,10 @@ export type Diagnostic = { version: 1; code: string; severity: Severity; occurre
 export type RecordEntry = Readonly<{ id: string; tenantId: string; source: string; code: string; severity: Severity; occurrenceTime: string; receiptTime: string; timeQuality: 'verified' | 'degraded' | 'unknown'; correlation?: string; attributes: Readonly<Record<string, number | boolean>>; policyRevision: string; purpose: string; category: string; classification: 'technical'; retentionMs?:number }>
 export type Delivery = 'delivered' | 'refused' | 'uncertain'
 export type Receipt = { status: 'accepted' | 'rejected' | 'throttled' | 'unavailable' | 'uncertain'; code: string; id?: string }
+export type DiagnosticPublisher<C> = {
+  submit(context:C,diagnostic:Diagnostic):Promise<Receipt>
+  submitNormalised(context:C,projection:unknown,occurrenceTime:string):Promise<Receipt>
+}
 export type Sink = { write(record: RecordEntry, signal: AbortSignal): Promise<Delivery> }
 export type Rule = { source: string; code: string; attributes: readonly string[]; purpose: string; category?: string; minimumSeverity?: Severity; sampleEvery?: number; destinations?: readonly string[] }
 export type DiagnosticQuery = { tenantId:string; source:string; from:string; to:string; limit:number; offset?:number; severity?:Severity; code?:string; correlation?:string; id?:string }

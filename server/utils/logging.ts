@@ -1,6 +1,6 @@
 import type { H3Event } from 'h3'
 import { createLogging, type Options } from '../../dist/index.js'
-import { createPostgresDiagnosticStore, type LoggingPool } from '../logging/adapters/postgres.mjs'
+import { postgresLoggingOptions, type LoggingPool, type PostgresLoggingOptions } from '../logging/adapters/postgres.mjs'
 
 type Service = ReturnType<typeof createLogging<H3Event>>
 type HttpState = { resolveCaller: Options<H3Event>['resolveCaller']; minute: number; total: number; callers: Map<string, number> }
@@ -20,18 +20,10 @@ export function provideLogging(app: object, options: Options<H3Event>): Service 
 export async function providePostgresLogging(
   app: object,
   pool: LoggingPool,
-  options: Omit<Options<H3Event>, 'diagnosticStore' | 'lifecycleJournal' | 'fixtureMode' | 'localSink'> & { localSink?: Options<H3Event>['localSink'] },
+  options: PostgresLoggingOptions<H3Event>,
 ): Promise<Service> {
   if (instances.has(app)) throw new Error('LOG_ALREADY_COMPOSED')
-  const store = await createPostgresDiagnosticStore(pool)
-  return provideLogging(app, {
-    ...options,
-    diagnosticStore: store,
-    localSink: options.localSink ?? { async write(record) {
-      const persisted = await store.retentionRecord({ tenantId: record.tenantId, source: record.source, id: record.id })
-      return persisted?.id === record.id ? 'delivered' : 'refused'
-    } },
-  })
+  return provideLogging(app, await postgresLoggingOptions(pool, options))
 }
 
 /** Adapter-level authentication and bounded local rate guard. Resource decisions remain independent in the service. */
@@ -59,4 +51,29 @@ export function closeLogging(app: object): void {
   instances.get(app)?.close()
   instances.delete(app)
   httpStates.delete(app)
+}
+
+/** Nitro lifecycle mechanics stay in Logging. The host optionally transfers responsibility
+ * for releasing its dedicated pool via an explicit callback; shared pools stay host-owned. */
+export async function composePostgresLogging(
+  app: { hooks: { hook(name: 'close', callback: () => Promise<void>): unknown } },
+  pool: LoggingPool,
+  options: PostgresLoggingOptions<H3Event>,
+  release?: () => Promise<void>,
+): Promise<Service> {
+  if (instances.has(app)) throw new Error('LOG_ALREADY_COMPOSED')
+  let service: Service | undefined
+  try {
+    service = await providePostgresLogging(app, pool, options)
+    const composed = service
+    app.hooks.hook('close', async () => {
+      try { await composed.shutdown() }
+      finally { closeLogging(app); await release?.() }
+    })
+    return composed
+  } catch (error) {
+    if (service) { await service.shutdown(); closeLogging(app) }
+    await release?.()
+    throw error
+  }
 }

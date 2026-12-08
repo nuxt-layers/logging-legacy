@@ -38,6 +38,10 @@ export type Receipt = {
     code: string;
     id?: string;
 };
+export type DiagnosticPublisher<C> = {
+    submit(context: C, diagnostic: Diagnostic): Promise<Receipt>;
+    submitNormalised(context: C, projection: unknown, occurrenceTime: string): Promise<Receipt>;
+};
 export type Sink = {
     write(record: RecordEntry, signal: AbortSignal): Promise<Delivery>;
 };

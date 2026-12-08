@@ -1,4 +1,4 @@
-import type { Options, Delivery, Diagnostic, Receipt, DiagnosticQuery, Policy, LifecycleTarget, LifecycleResult, ExportResult, LifecyclePublisher, ProviderLifecycleRequest, ProviderLifecycleResult, PolicyChange, PolicyChangeResult, DeliveryRecoveryRequest, DeliveryRecoveryResult } from '../contracts/types.ts';
+import type { Options, Producer, DiagnosticPublisher, Delivery, Diagnostic, Receipt, DiagnosticQuery, Policy, LifecycleTarget, LifecycleResult, ExportResult, LifecyclePublisher, ProviderLifecycleRequest, ProviderLifecycleResult, PolicyChange, PolicyChangeResult, DeliveryRecoveryRequest, DeliveryRecoveryResult } from '../contracts/types.ts';
 export declare function createLogging<E>(options: Options<E>): {
     readSources: (event: E, scope: {
         tenantId: string;
@@ -82,6 +82,7 @@ export declare function createLogging<E>(options: Options<E>): {
     }>;
     submit: (event: E, input: Diagnostic) => Promise<Receipt>;
     submitNormalised: (event: E, projection: unknown, occurrenceTime: string) => Promise<Receipt>;
+    bindProducer: <C>(source: string, resolve: (context: C) => Promise<Producer | null>) => DiagnosticPublisher<C>;
     readDiagnostics: (event: E, query: DiagnosticQuery) => Promise<{
         status: "rejected";
         records: never[];
