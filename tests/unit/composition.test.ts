@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {rulesForCatalogue} from '../../server/logging/policy/catalogue.mjs'
-import {createFixtureLoggingAccess} from '../../server/logging/policy/fixture.mjs'
+import {createFixtureLoggingAccess,createFixtureSink} from '../../server/logging/policy/fixture.mjs'
 
 test('approved catalogue supplies only explicit technical codes without implicit permission or attributes',()=>{
  const catalogue={source:'worker',definitions:[{code:'worker.failed'},{code:'worker.ready'}]}
@@ -32,5 +32,20 @@ test('declarative fixture access is isolated, scoped and rejects production comp
   assert.equal((await access.decide(caller,'logging.submit',{tenantId:'a',source:'worker'})).allowed,false)
   assert.equal((await access.decide(caller,'logging.read',{tenantId:'b',source:'worker'})).allowed,false)
   assert.equal((await access.decide(producer,'logging.submit',{tenantId:'a',source:'other'})).allowed,false)
+ }finally{if(prior===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=prior}
+})
+
+test('fixture sink gives bounded scripted outcomes and never composes in production',async()=>{
+ const prior=process.env.NODE_ENV
+ const options={mode:'isolated-test' as const,defaultOutcome:'delivered' as const,outcomes:{error:['refused','delivered'] as const},capacity:1}
+ const record={id:'one',tenantId:'tenant',source:'worker',code:'worker.failed',severity:'error' as const,occurrenceTime:'2026-12-08T00:00:00Z',receiptTime:'2026-12-08T00:00:00Z',timeQuality:'unknown' as const,attributes:{},policyRevision:'fixture',purpose:'test',category:'technical',classification:'technical' as const}
+ try{
+  process.env.NODE_ENV='production'
+  assert.throws(()=>createFixtureSink(options),/LOG_FIXTURE_FORBIDDEN/)
+  process.env.NODE_ENV='test'
+  const sink=createFixtureSink(options),signal=new AbortController().signal
+  assert.equal(await sink.write(record,signal),'refused')
+  assert.equal(await sink.write(record,signal),'delivered')
+  assert.equal(await sink.write({...record,id:'two'},signal),'refused')
  }finally{if(prior===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=prior}
 })

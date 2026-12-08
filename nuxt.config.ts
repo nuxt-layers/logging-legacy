@@ -31,7 +31,7 @@ export default defineNuxtConfig({
   for(const path of [base,base+'/**']){
    const existing=nuxt.options.routeRules[path]
    nuxt.options.routeRules[path]={...existing,...(settings.loggingSignIn?{ssr:false}:{}),headers:{
-    ...existing?.headers,'Cache-Control':'no-store, private','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY',
+    ...existing?.headers,'Cache-Control':'no-store, private','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"frame-ancestors 'none'",
    }}
   }
  }],

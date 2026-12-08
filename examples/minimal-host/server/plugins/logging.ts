@@ -1,14 +1,9 @@
-import { provideLogging, closeLogging } from '@nuxt-layers/logging/nuxt/server'
-export default defineNitroPlugin(app => {
-  // Deny-all example: no fabricated production identity or permission.
-  provideLogging(app, {
-    fixtureMode:true,
-    resolveCaller: async () => null,
-    resolveProducer: async () => null,
-    decide: async () => ({allowed:false,reason:'not-configured'}),
-    now: () => ({instant:new Date().toISOString(),quality:'unknown'}),
-    localSink: {write:async () => 'refused'},
-    rules: [], policyRevision:'example',retentionMs:1000,
-  })
-  app.hooks.hook('close', () => closeLogging(app))
-})
+import { composeLogging } from '@nuxt-layers/logging/nuxt/server'
+import type { NuxtLoggingComposition } from '@nuxt-layers/logging/nuxt/server'
+// The independent logging-test repository executes real PostgreSQL and Nuxt acceptance.
+// This illustrates the same single public composition with explicitly supplied host providers.
+export function composeHost(app:Parameters<typeof composeLogging>[0], providers:Pick<NuxtLoggingComposition,'pool'|'release'|'resolveCaller'|'decide'|'resolveProducer'|'now'>) {
+  return composeLogging(app,{...providers,
+    rules:[{source:'example',code:'example.failed',purpose:'technical-diagnostics',attributes:[]}],
+    policyRevision:'example-v1',retentionMs:86400000})
+}
