@@ -19,6 +19,10 @@
       "types": "./server/logging/adapters/sqlite-lifecycle.d.mts",
       "default": "./server/logging/adapters/sqlite-lifecycle.mjs"
     },
+    "./catalogue": {
+      "types": "./server/logging/policy/catalogue.d.mts",
+      "default": "./server/logging/policy/catalogue.mjs"
+    },
     "./messages/en-GB": "./i18n/locales/en-GB.json",
     "./presentation-source": "./app/components/LoggingAdminPanel.vue",
     "./postgres": {

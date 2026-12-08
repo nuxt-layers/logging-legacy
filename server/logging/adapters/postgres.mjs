@@ -384,3 +384,16 @@ export async function postgresLoggingOptions(pool, options) {
 export async function createPostgresLogging(pool, options) {
   return createLogging(await postgresLoggingOptions(pool, options))
 }
+
+/** One headless operational composition, with conservative defaults for absent optional providers. */
+export async function composeLogging(options) {
+  const {pool, catalogues=[], rules=[], ...providers}=options
+  const {rulesForCatalogue}=await import('../policy/catalogue.mjs')
+  return createPostgresLogging(pool,{
+    ...providers,
+    rules:[...rules,...catalogues.flatMap(({catalogue,purpose})=>rulesForCatalogue(catalogue,purpose))],
+    resolveProducer:providers.resolveProducer??(async()=>null),
+    now:providers.now??(()=>({instant:new Date().toISOString(),quality:'unknown'})),
+  })
+}
+

@@ -1,6 +1,8 @@
 import type { H3Event } from 'h3'
-import { createLogging, type Options, type Producer, type Diagnostic, type Receipt } from '../../dist/index.js'
-import { postgresLoggingOptions, type LoggingPool, type PostgresLoggingOptions } from '../logging/adapters/postgres.mjs'
+import { createLogging, type Options, type Producer, type Diagnostic, type Receipt, type DiagnosticPublisher } from '../../dist/index.js'
+import { postgresLoggingOptions, type LoggingPool, type PostgresLoggingOptions, type LoggingComposition } from '../logging/adapters/postgres.mjs'
+
+import { rulesForCatalogue, type SourceCatalogue } from '../logging/policy/catalogue.mjs'
 
 type Service = ReturnType<typeof createLogging<H3Event>>
 export type HttpProducerBinding = { resolveHttpProducer?: (event:H3Event)=>Promise<Producer|null> }
@@ -9,6 +11,7 @@ export type NuxtPostgresLoggingOptions = PostgresLoggingOptions<H3Event> & HttpP
 type HttpState = { resolveCaller: Options<H3Event>['resolveCaller']; minute: number; total: number; callers: Map<string, number> }
 const instances = new WeakMap<object, Service>()
 const httpStates = new WeakMap<object, HttpState>()
+const boundSources = new WeakMap<object,ReadonlyMap<string,DiagnosticPublisher<H3Event|null>>>()
 const producerStates = new WeakMap<object,{resolve:(event:H3Event)=>Promise<Producer|null>;minute:number;total:number;active:number}>()
 
 /** Compose once per Nitro application. Never expose these registries to client code. */
@@ -57,6 +60,7 @@ export function closeLogging(app: object): void {
   instances.delete(app)
   httpStates.delete(app)
   producerStates.delete(app)
+  boundSources.delete(app)
 }
 
 /** Nitro lifecycle mechanics stay in Logging. The host optionally transfers responsibility
@@ -116,4 +120,40 @@ export async function submitLoggingHttp(app:object,event:H3Event,input:unknown):
     try{bound=service.bindProducer(producer.source,async()=>producer)}catch{return {statusCode:401}}
     return {statusCode:200,receipt:await bound.submit(null,input as Diagnostic)}
   }finally{state.active--}
+}
+
+export type NormalisedSourceBinding = {catalogue:SourceCatalogue;purpose?:string;resolve:(event:H3Event|null)=>Promise<Producer|null>}
+export type NuxtLoggingComposition = Omit<LoggingComposition<H3Event>,'catalogues'> & HttpProducerBinding & {
+ normalisedSources?:readonly NormalisedSourceBinding[]
+ release?:()=>Promise<void>
+ registerTasks?:(tasks:Service['tasks'])=>void|Promise<void>
+}
+/** Canonical composition. Policy mapping, bound source ports and Nitro lifecycle are owned here. */
+export async function composeLogging(
+ app:{hooks:{hook(name:'close',callback:()=>Promise<void>):unknown}},
+ options:NuxtLoggingComposition,
+):Promise<Service>{
+ const {pool,release,normalisedSources=[],registerTasks,rules=[],...providers}=options
+ if(instances.has(app))throw new Error('LOG_ALREADY_COMPOSED')
+ let sourceRules
+ try{
+  if(normalisedSources.length>10000||new Set(normalisedSources.map(s=>s.catalogue.source)).size!==normalisedSources.length||normalisedSources.some(s=>typeof s.resolve!=='function'))throw new Error('LOG_INVALID_CONFIG')
+  sourceRules=normalisedSources.flatMap(s=>rulesForCatalogue(s.catalogue,s.purpose))
+ }catch(error){await release?.();throw error}
+ const service=await composePostgresLogging(app,pool,{
+  ...providers,rules:[...rules,...sourceRules],
+  resolveProducer:providers.resolveProducer??(async()=>null),
+  now:providers.now??(()=>({instant:new Date().toISOString(),quality:'unknown'})),
+ },release)
+ try{
+  boundSources.set(app,new Map(normalisedSources.map(s=>[s.catalogue.source,service.bindProducer(s.catalogue.source,s.resolve)])))
+  await registerTasks?.(service.tasks)
+  return service
+ }catch(error){await service.shutdown();closeLogging(app);throw error}
+}
+/** Publish from an explicitly registered source; no source or tenant identity is taken from a diagnostic. */
+export async function publishNormalisedDiagnostic(app:object,source:string,event:H3Event|null,projection:unknown,occurrenceTime:string):Promise<Receipt>{
+ const port=boundSources.get(app)?.get(source)
+ if(!port)return {status:'unavailable',code:'LOG_SOURCE_UNAVAILABLE'}
+ return port.submitNormalised(event,projection,occurrenceTime)
 }
