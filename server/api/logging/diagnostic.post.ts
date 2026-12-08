@@ -5,7 +5,7 @@ import { submitLoggingHttp } from '../../utils/logging'
 export default defineEventHandler(async event=>{
   setResponseHeader(event,'Cache-Control','no-store, private')
   setResponseHeader(event,'X-Content-Type-Options','nosniff')
-  if(!useRuntimeConfig(event).logging?.producerApi)throw createError({statusCode:404})
+  if(useRuntimeConfig(event).logging?.producerApi!==true)throw createError({statusCode:404})
   if(getHeader(event,'origin')||getHeader(event,'sec-fetch-site')||
      !getHeader(event,'content-type')?.match(/^application\/json(?:;|$)/i)||
      getHeader(event,'x-logging-request')!=='1')throw createError({statusCode:403})

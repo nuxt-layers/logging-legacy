@@ -12,7 +12,9 @@ function t(key:string):string {
  try { const value=translator?.t(key); if(typeof value==='string'&&value!==key)return value } catch { /* bundled fallback */ }
  return (messages.logging as Record<string,string>)[key.replace(/^logging\./,'')]??key
 }
-const defaults=useRuntimeConfig().public.loggingQueryDefaults as {tenantId?:string;source?:string;autoLoad?:boolean}
+const config=useRuntimeConfig().public
+const routeBase=String(config.loggingRouteBase??'/logging')
+const defaults=config.loggingQueryDefaults as {tenantId?:string;source?:string;autoLoad?:boolean}
 const resolvedScope=useState<{tenantId:string;source:string;autoLoad:boolean}|null>('logging-presentation-scope',()=>null)
 const handoff=useState<{id:string;tenantId:string;source:string;from:string;to:string}|null>('logging-detail-handoff',()=>null)
 function localInput(date:Date){return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16)}
@@ -46,7 +48,7 @@ watch(tenantId,async (tenant,_,onCleanup)=>{
  }
 },{flush:'sync'})
 const intent=ref('')
-const routes=[['overview','/logging'],['records','/logging/records'],['delivery','/logging/delivery'],['settings','/logging/settings'],['data','/logging/data-management']]
+const routes=[['overview',routeBase],['records',routeBase+'/records'],['delivery',routeBase+'/delivery'],['settings',routeBase+'/settings'],['data',routeBase+'/data-management']]
 const navigationItems=computed(()=>routes.map(([key,path])=>({key:key!,to:path!,label:t('logging.'+key),current:props.section===key||(props.section==='detail'&&key==='records')})))
 const navigationPaths:Record<string,string> = {
  overview:'M3 3v18h18M7 14l4-4 4 4 5-6',
@@ -168,7 +170,7 @@ watch(()=>route.fullPath,()=>{if(import.meta.client)initialise()},{flush:'post'}
    <UiEmptyState v-if="['records','data','detail'].includes(section)&&outcome==='completed'&&!diagnosticRows.length" :title="t('logging.empty')"/>
    <UiTable v-if="['records','data','detail'].includes(section)&&outcome==='completed'&&diagnosticRows.length" :data="diagnosticRows" :columns="recordColumns" :label="t('logging.records')" row-key="id">
     <template #cell="{row,column,text}">
-     <template v-if="column.accessorKey==='id'"><NuxtLink v-if="section!=='detail'" class="text-pen-link-default focus-visible:outline-focus focus-visible:outline-offset-focus focus-visible:outline-edge-link-focus" :to="'/logging/records/'+encodeURIComponent(row.id)" @click="openDetail(row)">{{ row.id }}</NuxtLink><span v-else>{{ row.id }}</span></template>
+     <template v-if="column.accessorKey==='id'"><NuxtLink v-if="section!=='detail'" class="text-pen-link-default focus-visible:outline-focus focus-visible:outline-offset-focus focus-visible:outline-edge-link-focus" :to="routeBase+'/records/'+encodeURIComponent(row.id)" @click="openDetail(row)">{{ row.id }}</NuxtLink><span v-else>{{ row.id }}</span></template>
      <UiBadge v-else-if="column.accessorKey==='severity'" :tone="severityTone(row.severity)">{{ t('logging.severity.'+row.severity) }}</UiBadge>
      <template v-else>{{ text }}</template>
     </template>

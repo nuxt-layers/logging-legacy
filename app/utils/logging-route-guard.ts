@@ -1,6 +1,6 @@
-import { useLoggingClient } from '../utils/logging-client'
+import { useLoggingClient } from './logging-client'
 
-export default defineNuxtRouteMiddleware(async () => {
+export const loggingRouteGuard = defineNuxtRouteMiddleware(async () => {
   const config = useRuntimeConfig()
   if (!config.public.loggingPresentation) return abortNavigation(createError({ statusCode: 404 }))
   // Hosts may retain explicit static defaults (e.g. isolated acceptance fixtures).

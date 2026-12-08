@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Host must explicitly enable presentation and supply its route guard.
-definePageMeta({middleware:'logging-presentation'})
+import { loggingRouteGuard } from '../../../utils/logging-route-guard'
+definePageMeta({middleware:loggingRouteGuard})
 </script>
 <template><LoggingAdminPanel section="records" /></template>
