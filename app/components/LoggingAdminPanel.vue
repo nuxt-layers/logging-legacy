@@ -4,6 +4,7 @@ import { UiButton, UiSelectMenu, UiTable, UiBadge, UiInput, UiNavigation, UiWork
 const props=defineProps<{section:'overview'|'records'|'detail'|'delivery'|'settings'|'data'}>()
 const route=useRoute()
 const { t }=useI18n()
+const loggingApi=useLoggingApi()
 const defaults=useRuntimeConfig().public.loggingQueryDefaults as {tenantId?:string;source?:string;autoLoad?:boolean}
 const handoff=useState<{id:string;tenantId:string;source:string;from:string;to:string}|null>('logging-detail-handoff',()=>null)
 function localInput(date:Date){return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16)}
@@ -22,7 +23,7 @@ watch(tenantId,async (tenant,_,onCleanup)=>{
  if(!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/.test(tenant))return
  sourceLoading.value=true
  try {
-  const response=await $fetch<{status:string;sources:string[]}>('/api/logging/operation',{method:'POST',headers:{'x-logging-request':'1'},body:{operation:'sources',input:{tenantId:tenant}},signal:controller.signal})
+  const response=await loggingApi('sources',{tenantId:tenant},undefined,controller.signal) as {status:string;sources:string[]}
   if(!controller.signal.aborted){sourceOptions.value=response.status==='completed'?response.sources:[];sourceFailed.value=response.status!=='completed'}
  }catch{if(!controller.signal.aborted)sourceFailed.value=true}
  finally{
@@ -52,7 +53,7 @@ function severityTone(level:string):'neutral'|'info'|'warning'|'error' {
 function deliveryTone(status:string):'neutral'|'success'|'warning'|'error'|'notification' {
  return status==='delivered'?'success':status==='uncertain'?'warning':status==='exhausted'||status==='refused'?'error':status==='retrying'||status==='pending'?'notification':'neutral'
 }
-const operation=computed(()=>({overview:'health',records:'records',detail:'records',delivery:'delivery',settings:'policy',data:'records'}[props.section]))
+const operation=computed(()=>({overview:'health',records:'records',detail:'detail',delivery:'delivery',settings:'policy',data:'records'}[props.section]))
 const detailId=computed(()=>props.section==='detail'?String(route.params.id??''):recordId.value)
 const outcome=computed(()=>{const r=result.value as {status?:string}|null;return typeof r?.status==='string'&&['completed','completed-local','committed','confirmed','blocked','rejected','unavailable','uncertain','conflict','delivered','refused'].includes(r.status)?r.status:'unknown'})
 const health=computed(()=>{const r=result.value as {records?:number;delivered?:number;exhausted?:number;uncertain?:number;withoutDelivery?:number;backlogRecords?:number;coverage?:string}|null;return props.section==='overview'&&r&&typeof r.records==='number'?r:null})
@@ -89,7 +90,7 @@ async function call(op:string=operation.value){
   else if(op==='policy.change')input={...JSON.parse(policy.value),tenantId:tenantId.value,source:source.value,requestId:requestId.value}
   else input=query()
   confirmed.value=false
-  const response=await $fetch('/api/logging/operation',{method:'POST',headers:{'x-logging-request':'1'},body:{operation:op,input,requestId:requestId.value}})
+  const response=await loggingApi(op,input,requestId.value)
   if(requestGeneration!==generation)return
   result.value=response
   notice.value=t('logging.outcome.'+outcome.value)

@@ -24,6 +24,8 @@ export default defineEventHandler(async (event: H3Event) => {
   if(!body||typeof body!=='object'||Array.isArray(body))throw createError({statusCode:400})
   const service=getLogging(useNitroApp())
   if(!service)throw createError({statusCode:503})
+  const access=await service.presentationAccess(event)
+  if(access!=='allowed')throw createError({statusCode:access==='unauthenticated'?401:403})
   const input=body.input
   // No generic method dispatch, no host health, no relay, no browser diagnostic intake.
   switch(body.operation) {
