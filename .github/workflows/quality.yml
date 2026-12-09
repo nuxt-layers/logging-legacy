@@ -31,8 +31,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/logging-consumer/node_modules/@nuxt-layers/logging"
           git archive HEAD | tar -x -C "$RUNNER_TEMP/logging-consumer/node_modules/@nuxt-layers/logging"
-          test -f "$RUNNER_TEMP/logging-consumer/node_modules/@nuxt-layers/logging/dist/index.js"
-          cp tests/integration/consumer.test.ts "$RUNNER_TEMP/logging-consumer/consumer.test.ts"
+          test -f "$RUNNER_TEMP/logging-consumer/node_modules/@nuxt-layers/logging/dist/server/index.js"
+          cp tests/server/consumer.test.ts "$RUNNER_TEMP/logging-consumer/consumer.test.ts"
           cd "$RUNNER_TEMP/logging-consumer"
           node --test consumer.test.ts
 

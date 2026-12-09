@@ -9,28 +9,31 @@
   "packageManager": "pnpm@12.25.1",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "types": "./dist/server/index.d.ts",
+      "default": "./dist/server/index.js"
     },
     "./nuxt": "./nuxt.config.ts",
     "./nuxt/server": "./server/utils/logging.ts",
     "./sqlite": {
-      "types": "./src/adapters/sqlite-lifecycle.d.mts",
-      "default": "./src/adapters/sqlite-lifecycle.mjs"
+      "types": "./server/repositories/sqlite-lifecycle.d.mts",
+      "default": "./server/repositories/sqlite-lifecycle.mjs"
     },
     "./messages/en-GB": "./i18n/locales/en-GB.json",
     "./presentation-source": "./app/components/LoggingAdminPanel.vue",
     "./postgres": {
-      "types": "./src/adapters/postgres.d.mts",
-      "default": "./src/adapters/postgres.mjs"
+      "types": "./server/repositories/postgres.d.mts",
+      "default": "./server/repositories/postgres.mjs"
     }
   },
   "scripts": {
-    "test": "pnpm run build && node --test tests/unit/*.test.ts tests/integration/*.test.ts",
+    "test": "pnpm run build && node --test tests/server/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check:contract": "node scripts/check-contract.mjs",
     "check:composition": "node scripts/check-composition.mjs",
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json",
+    "test:server": "node --test tests/server/*.test.ts",
+    "test:http": "node --test tests/server/endpoints.test.mjs",
+    "test:app": "node --test tests/app/presentation.test.mjs"
   },
   "devDependencies": {
     "typescript": "6.0.3",

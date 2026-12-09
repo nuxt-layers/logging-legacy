@@ -10,7 +10,7 @@ Logging is a framework-independent technical diagnostic service. It owns sanitis
 {"@nuxt-layers/logging":"github:nuxt-layers/logging#master"}
 ```
 
-Use the accepted development revision; this document describes the current development interface. Node 26.13+ runs compiled ESM JavaScript from dist/index.js; declarations are published at dist/index.d.ts. Git-backed packages include generated dist files, built from source with the pinned TypeScript compiler. Maintainers regenerate and commit dist on source changes; CI checks reproducibility. Consumers do not compile Logging or enable TypeScript stripping in node_modules. The core requires a conforming durable diagnostic store for operational use. Nuxt 4.6.4 is an optional peer target; neither runtime/package integration has yet passed acceptance. Import only from the package root or documented subpaths.
+Use the accepted development revision; this document describes the current development interface. Node 26.13+ runs compiled ESM JavaScript from dist/server/index.js; declarations are published at dist/server/index.d.ts. Git-backed packages include generated dist files, built from source with the pinned TypeScript compiler. Maintainers regenerate and commit dist on source changes; CI checks reproducibility. Consumers do not compile Logging or enable TypeScript stripping in node_modules. The core requires a conforming durable diagnostic store for operational use. Nuxt 4.6.4 is an optional peer target; neither runtime/package integration has yet passed acceptance. Import only from the package root or documented subpaths.
 
 ```ts
 import { createLogging, type Options } from '@nuxt-layers/logging'
@@ -181,6 +181,8 @@ export type Options<E> = {
   resolveCaller(event: E): Promise<Caller | null>
   resolveProducer(event: E): Promise<Producer | null>
   decide(caller: Caller, action: string, resource: AccessResource): Promise<{ allowed: boolean; reason: string }>
+  /** IAM must establish an explicit, currently valid descendant read grant; absence denies cross-tenant reads. */
+  decideDelegatedRead?(caller: Caller, action: string, resource: AccessResource): Promise<{ allowed: boolean; reason: string }>
   now(): { instant: string; quality: 'verified' | 'degraded' | 'unknown' }
   localSink: Sink
   rules: readonly Rule[]
@@ -209,7 +211,7 @@ export type Options<E> = {
 Host responsibilities:
 
 - E is the host's trusted execution/request context type; do not accept arbitrary browser identity, tenant, producer or assurance labels. resolveProducer authenticates the service/source. resolveCaller resolves the current principal independently.
-- Only an explicit positive decide result permits an operation. Read access additionally requires the caller's tenant to match the requested tenant. No implicit parent/platform-admin rights. Host validates assurance, group/resource scope and policy freshness.
+- Only an explicit positive decide result permits an operation. Cross-tenant diagnostic, delivery, health and effective-policy reads require both an explicit IAM descendant read grant through decideDelegatedRead and the ordinary resource decision. Absent, revoked, ambiguous or failed grants deny access; no upward or sibling access follows from a role. No implicit parent/platform-admin rights. Host validates assurance, group/resource scope and policy freshness.
 - now returns UTC Z time with nondecreasing receipt timestamps. Quality is verified, degraded or unknown; it is recorded, not fabricated. Invalid or regressing time fails processing (internal LOG_CLOCK, surfaced as LOG_PROVIDER during intake or unavailable during reads).
 - localSink is required and bounded. Sink.write receives only a sanitised RecordEntry and an abort signal; delivered acknowledges the write according to that sink's semantics, refused guarantees no write, uncertain means a write may have occurred. Providers must honour cancellation and bound work. Host independently governs sink storage, residency, access, retention and legal holds.
 - Rules contain approved source/code, purpose and numeric/boolean attribute allowlists (max 16), category and optional severity/sampling/destination controls. No passwords, credentials, session tokens, payment data, personal identifiers or raw payloads. Approved identifier provenance and non-personal numeric semantics are host responsibilities.
@@ -218,7 +220,7 @@ Host responsibilities:
 
 ## Client and server functions
 
-`readSources(event, {tenantId})` (HTTP operation `sources`) returns `{status, sources}` with completed/rejected/unavailable status and sorted authorised source identifiers from effective deployment policy; it applies `logging.read` per source. No cross-tenant enumeration or wildcard scope. Empty results do not establish absence of diagnostics.
+`readSources(event, {tenantId})` (HTTP operation `sources`) returns `{status, sources}` with completed/rejected/unavailable status and sorted authorised source identifiers from effective deployment policy; it applies `logging.read` per source. No wildcard scope or automatic cross-tenant enumeration; each requested source requires explicit resource permission and delegated descendant authority where applicable. Empty results do not establish absence of diagnostics.
 
 Server only; no browser-facing API. The service type can be derived publicly as ReturnType<typeof createLogging<E>>. Its callable surface is:
 
@@ -402,7 +404,7 @@ Access decisions receive the validated query filters or exact lifecycle record I
 | logging.provider.erase / restrict / recover | Requested tenantId/source | Additional destination operation permission |
 | logging.policy.change | Requested tenantId/source | Governed policy change |
 
-All require affirmative server-side resource decisions; queries require matching trusted tenant before lookup. Separate permissions are not interchangeable. hostHealth, close and shutdown are composition-root-only, not user-facing permissions. No cross-tenant override or privilege bypass. Local protected commands additionally require independently attributable approval. Provider-level rights and privileged policy mutation require the optional qualified ports; absent ports fail closed. relayLifecycle, maintainRetention and maintainJournal are composition-root-only.
+All require affirmative server-side resource decisions; queries require matching trusted tenant or explicitly delegated descendant read authority before lookup. Separate permissions are not interchangeable. hostHealth, close and shutdown are composition-root-only, not user-facing permissions. No cross-tenant mutation, implicit privilege bypass or automatic grant. Local protected commands additionally require independently attributable approval. Provider-level rights and privileged policy mutation require the optional qualified ports; absent ports fail closed. relayLifecycle, maintainRetention and maintainJournal are composition-root-only.
 
 ## Screens
 
