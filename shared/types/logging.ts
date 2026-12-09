@@ -80,7 +80,11 @@ export type JournalRetentionAuthority = {
   retentionMs:number
   resolvePreservation(event:LifecycleEvent):Promise<PreservationDecision>
 }
+export type OperationScope = { tenantId:string; source:string; requestId:string }
+export type OperationState = { action:'erase'|'restrict'|'export'|'provider'|'policy.change'|'delivery.retry'|'delivery.reconcile'; outcome:'committed'|'confirmed'|'uncertain'|'delivered'|'refused'|'completed' }
+export type OperationResult = { status:'completed'; operation:OperationState|null } | {status:'rejected'|'unavailable'}
 export type LifecycleJournal = {
+  readOperation?(scope:OperationScope):Promise<OperationState|null>
   commit(command:LifecycleCommit):Promise<'committed'|'duplicate'|'conflict'|'uncertain'|'full'>
   reserveExternal?(intent:ExternalIntent):Promise<'reserved'|'conflict'|'uncertain'|'full'>
   health?():Promise<JournalHealth>

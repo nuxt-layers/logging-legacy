@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
+import { operationProjection } from './operation-projection.mjs'
 
 // Host owns file path, filesystem permissions, backups, retention and lifecycle.
 // One Logging-owned database per deployment, not a shared application table.
@@ -99,6 +100,11 @@ export function createSqliteLifecycleJournal(path, capacity = 100000) {
       AND NOT EXISTS(SELECT 1 FROM logging_diagnostics d WHERE d.tenant=s.tenant AND d.source=s.source)
   `
   return {
+    async readOperation({tenantId,source,requestId}) {
+      const row=db.prepare('SELECT fingerprint FROM logging_requests WHERE tenant=? AND source=? AND request=?').get(tenantId,source,requestId)
+      const recovery=db.prepare('SELECT mode,state FROM logging_delivery_recovery WHERE tenant=? AND source=? AND request=?').get(tenantId,source,requestId)
+      return operationProjection(row?.fingerprint,recovery)
+    },
     async retirementCandidates(limit,after) {
       if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw new Error('LOG_INVALID_LIMIT')
       return db.prepare('SELECT * FROM ('+eligible+') WHERE (kind,tenantId,source,id)>(?,?,?,?) ORDER BY kind,tenantId,source,id LIMIT ?').all(after?.kind??'',after?.tenantId??'',after?.source??'',after?.id??'',limit)

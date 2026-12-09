@@ -1,7 +1,8 @@
-import type { Options, Delivery, Diagnostic, Receipt, DiagnosticQuery, Policy, LifecycleTarget, LifecycleResult, ExportResult, LifecyclePublisher, ProviderLifecycleRequest, ProviderLifecycleResult, PolicyChange, PolicyChangeResult, DeliveryRecoveryRequest, DeliveryRecoveryResult } from '../../shared/types/logging.ts';
+import type { Options, Delivery, Diagnostic, Receipt, DiagnosticQuery, Policy, LifecycleTarget, LifecycleResult, ExportResult, LifecyclePublisher, ProviderLifecycleRequest, ProviderLifecycleResult, PolicyChange, PolicyChangeResult, DeliveryRecoveryRequest, DeliveryRecoveryResult, OperationScope, OperationResult } from '../../shared/types/logging.ts';
 export declare function createLogging<E>(options: Options<E>): {
     hasAuthenticatedCaller: (event: E) => Promise<boolean>;
     presentationAccess: (event: E) => Promise<"allowed" | "unauthenticated" | "denied">;
+    readOperation: (event: E, input: OperationScope) => Promise<OperationResult>;
     readSources: (event: E, scope: {
         tenantId: string;
     }) => Promise<{

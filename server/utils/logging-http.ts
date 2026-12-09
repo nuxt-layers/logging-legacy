@@ -5,7 +5,7 @@ import { getLogging } from './logging'
 import { plain, fields, token } from '../../shared/schemas/diagnostic'
 
 const limitBytes=32768
-type Operation='access'|'sources'|'records'|'detail'|'summary'|'health'|'sinks'|'delivery'|'policy'|'submit'|'retry'|'reconcile'|'policy.change'|'export'|'restrict'|'erase'|'provider'
+type Operation='operation'|'access'|'sources'|'records'|'detail'|'summary'|'health'|'sinks'|'delivery'|'policy'|'submit'|'retry'|'reconcile'|'policy.change'|'export'|'restrict'|'erase'|'provider'
 function refuse(statusCode:number):never {throw createError({statusCode})}
 function scopedHeaders(event:H3Event){
   setResponseHeader(event,'Cache-Control','private, no-store')
@@ -83,6 +83,11 @@ export async function loggingHttp(event:H3Event,operation:Operation){
     case 'delivery':return result(event,await service.readDeliveryState(event,diagnosticQuery(event)))
     case 'summary':case 'health':case 'sinks':return result(event,await service.readPipelineHealth(event,diagnosticQuery(event)))
     case 'policy':return result(event,await service.readEffectivePolicy(event,scope(event)))
+    case 'operation': {
+      const target=scope(event),requestId=getRouterParam(event,'id')
+      if(!token(requestId))refuse(400)
+      return result(event,await service.readOperation(event,{...target,requestId}))
+    }
   }
   if((cookie||fetchSite)&&(!config.origin||origin!==config.origin))refuse(403)
   const input=await body(event)

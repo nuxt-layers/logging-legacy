@@ -906,6 +906,25 @@ export function createLogging(options) {
         }
     }
     // Explicit maintenance, restricted to composition root; unknown preservation never deletes.
+    // Durable request status is independently authorised and never exposes fingerprints.
+    async function readOperation(event, input) {
+        if (!plain(input) || !fields(input, ['tenantId', 'source', 'requestId']) || !token(input.tenantId) || !token(input.source) || !token(input.requestId))
+            return { status: 'rejected' };
+        const scope = { tenantId: input.tenantId, source: input.source, requestId: input.requestId };
+        if (!await authorised(event, 'logging.operations.read', scope))
+            return { status: 'rejected' };
+        if (!journal?.readOperation)
+            return { status: 'unavailable' };
+        try {
+            const operation = await journal.readOperation(scope);
+            if (!await authorised(event, 'logging.operations.read', scope))
+                return { status: 'rejected' };
+            return { status: 'completed', operation };
+        }
+        catch {
+            return { status: 'unavailable' };
+        }
+    }
     async function maintainRetention(limit = 20) {
         if (!store || !options.retentionAuthority || busy || lifecycleBusy || closing || closed || !bounded(limit, 100))
             return { status: 'unavailable', removed: 0, held: 0 };
@@ -1060,5 +1079,5 @@ export function createLogging(options) {
                 clearTimeout(timer);
         }
     }
-    return { hasAuthenticatedCaller, presentationAccess, readSources, recoverDelivery, maintainRetirement, journalHealth, runProviderLifecycle, changePolicy, maintainJournal, maintainRetention, relayLifecycle, submit, submitNormalised, readDiagnostics, readDeliveryState, readEffectivePolicy, readPipelineHealth, exportDiagnostics, eraseDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'erase', target, requestId), restrictDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'restrict', target, requestId), hostHealth: () => ({ state: closed || quarantined.size ? 'degraded' : (busy || lifecycleBusy || relayBusy) ? 'busy' : 'unknown', lastDelivery, drops, uncertain, sinkObservationFailures, buffered: rows.length, intake: { ...intake }, activeIntake: busy ? 1 : 0, activeAgeMs: activeSince === null ? null : Math.max(0, performance.now() - activeSince), retainedProcessLocal: rows.length, storage: store ? 'durable' : 'process-local', quarantined: [...quarantined] }), close, shutdown };
+    return { hasAuthenticatedCaller, presentationAccess, readOperation, readSources, recoverDelivery, maintainRetirement, journalHealth, runProviderLifecycle, changePolicy, maintainJournal, maintainRetention, relayLifecycle, submit, submitNormalised, readDiagnostics, readDeliveryState, readEffectivePolicy, readPipelineHealth, exportDiagnostics, eraseDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'erase', target, requestId), restrictDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'restrict', target, requestId), hostHealth: () => ({ state: closed || quarantined.size ? 'degraded' : (busy || lifecycleBusy || relayBusy) ? 'busy' : 'unknown', lastDelivery, drops, uncertain, sinkObservationFailures, buffered: rows.length, intake: { ...intake }, activeIntake: busy ? 1 : 0, activeAgeMs: activeSince === null ? null : Math.max(0, performance.now() - activeSince), retainedProcessLocal: rows.length, storage: store ? 'durable' : 'process-local', quarantined: [...quarantined] }), close, shutdown };
 }

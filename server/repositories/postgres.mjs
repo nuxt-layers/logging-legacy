@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { operationProjection } from './operation-projection.mjs'
 
 // All operations use a checked-out client, transaction-local configuration and one
 // schema-owned lock. No connection credentials or driver ownership in Logging.
@@ -45,7 +46,7 @@ export async function createPostgresDiagnosticStore(pool, capacity=100000) {
       await client.query('SELECT pg_advisory_xact_lock($1::bigint)',[lock])
       // Scoped reads are restricted by RLS as well as explicit query predicates.
       // Owner operations require cross-scope capacity, retention or journal access.
-      const tenant=name==='load'?args[0]:['visibility','retentionRecord'].includes(name)?args[0].tenantId:null
+      const tenant=name==='load'?args[0]:['visibility','retentionRecord','readOperation'].includes(name)?args[0].tenantId:null
       await client.query("SELECT set_config('logging.scope',$1,true),set_config('logging.tenant',$2,true)",[tenant===null?'owner':'tenant',tenant??''])
       const db=transactionAdapter(client)
       const operations=makeOperations(db,capacity)
@@ -65,7 +66,7 @@ export async function createPostgresDiagnosticStore(pool, capacity=100000) {
       (SELECT rolbypassrls OR rolsuper FROM pg_roles WHERE rolname=current_user) AS bypass`)
     if(!r||r.version<180000||r.version>=190000||r.schema_version!==1||r.role!=='nl_logging_runtime'||r.bypass!==false)throw new Error('LOG_DATABASE_INCOMPATIBLE')
   }finally{client.release()}
-  const methods=['retirementCandidates','retire','health','observeSink','reserveExternal','save','load','reserveDeliveryRecovery','finishDeliveryRecovery','updateDelivery','expired','retentionRecord','expire','commit','recordExternalObservation','recordExportRelease','visibility','pending','acknowledge']
+  const methods=['readOperation','retirementCandidates','retire','health','observeSink','reserveExternal','save','load','reserveDeliveryRecovery','finishDeliveryRecovery','updateDelivery','expired','retentionRecord','expire','commit','recordExternalObservation','recordExportRelease','visibility','pending','acknowledge']
   return {...Object.fromEntries(methods.map(name=>[name,(...args)=>execute(name,args)])),maintenance:{
     acknowledgedBefore:(...args)=>execute('acknowledgedBefore',args,true),
     removeAcknowledged:(...args)=>execute('removeAcknowledged',args,true)
@@ -117,6 +118,11 @@ function makeOperations(db,capacity) {
       AND NOT EXISTS(SELECT 1 FROM logging_diagnostics d WHERE d.tenant=s.tenant AND d.source=s.source)
   `
   return {
+    async readOperation({tenantId,source,requestId}) {
+      const row=(await db.prepare('SELECT fingerprint FROM logging_requests WHERE tenant=? AND source=? AND request=?').get(tenantId,source,requestId))
+      const recovery=(await db.prepare('SELECT mode,state FROM logging_delivery_recovery WHERE tenant=? AND source=? AND request=?').get(tenantId,source,requestId))
+      return operationProjection(row?.fingerprint,recovery)
+    },
     async retirementCandidates(limit,after) {
       if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw new Error('LOG_INVALID_LIMIT')
       return (await db.prepare('SELECT * FROM ('+eligible+') AS candidates WHERE (kind,tenantId,source,id)>(?,?,?,?) ORDER BY kind,tenantId,source,id LIMIT ?').all(after?.kind??'',after?.tenantId??'',after?.source??'',after?.id??'',limit))
