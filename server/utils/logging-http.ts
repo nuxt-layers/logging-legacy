@@ -1,11 +1,11 @@
 import { createError, getHeader, getQuery, getRouterParam, readRawBody, setResponseHeader, setResponseStatus } from 'h3'
 import type { H3Event } from 'h3'
-import type { Diagnostic, DiagnosticQuery, PolicyChange, DeliveryRecoveryRequest, ProviderLifecycleRequest } from '../index'
+import type { Diagnostic, DiagnosticQuery, PolicyChange, DeliveryRecoveryRequest, ProviderLifecycleRequest, RetentionRequest } from '../index'
 import { getLogging } from './logging'
 import { plain, fields, token } from '../../shared/schemas/diagnostic'
 
 const limitBytes=32768
-type Operation='operation'|'access'|'sources'|'records'|'detail'|'summary'|'health'|'sinks'|'delivery'|'policy'|'submit'|'retry'|'reconcile'|'policy.change'|'export'|'restrict'|'erase'|'provider'
+type Operation='retention'|'operation'|'access'|'sources'|'records'|'detail'|'summary'|'health'|'sinks'|'delivery'|'policy'|'submit'|'retry'|'reconcile'|'policy.change'|'export'|'restrict'|'erase'|'provider'
 function refuse(statusCode:number):never {throw createError({statusCode})}
 function scopedHeaders(event:H3Event){
   setResponseHeader(event,'Cache-Control','private, no-store')
@@ -92,6 +92,7 @@ export async function loggingHttp(event:H3Event,operation:Operation){
   if((cookie||fetchSite)&&(!config.origin||origin!==config.origin))refuse(403)
   const input=await body(event)
   switch(operation){
+    case 'retention':return result(event,await service.runRetention(event,input as unknown as RetentionRequest))
     case 'policy.change':return result(event,await service.changePolicy(event,input as unknown as PolicyChange))
     case 'retry':case 'reconcile':
       if(!fields(input,['target','destination','requestId']))refuse(400)

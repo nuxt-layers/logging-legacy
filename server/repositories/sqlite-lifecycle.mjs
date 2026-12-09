@@ -67,7 +67,7 @@ export function createSqliteLifecycleJournal(path, capacity = 100000) {
   const requestCount=db.prepare('SELECT COUNT(*) AS n FROM logging_requests')
   const markerCount=db.prepare('SELECT COUNT(*) AS n FROM logging_lifecycle')
   const eventCount=db.prepare('SELECT COUNT(*) AS n FROM logging_outbox')
-  const reservations=db.prepare("SELECT COUNT(*) AS n FROM logging_requests WHERE substr(fingerprint,1,20)='[\"external-pending\",'")
+  const reservations=db.prepare("SELECT COUNT(*) AS n FROM logging_requests WHERE json_extract(fingerprint,'$[0]') IN ('external-pending','retention-pending')")
   const pendingCount=db.prepare('SELECT COUNT(*) AS n FROM logging_outbox WHERE acknowledged=0')
   const oldestPending=db.prepare("SELECT json_extract(payload,'$.committedAt') AS stamp FROM logging_outbox WHERE acknowledged=0 ORDER BY seq LIMIT 1")
   const eventFull=()=>eventCount.get().n+reservations.get().n>=capacity
@@ -79,7 +79,7 @@ export function createSqliteLifecycleJournal(path, capacity = 100000) {
   const eligible = `
     SELECT 'request' AS kind,r.tenant AS tenantId,r.source,r.request AS id,r.retirement_version AS version
     FROM logging_requests r
-    WHERE json_extract(r.fingerprint,'$[0]')!='external-pending'
+    WHERE json_extract(r.fingerprint,'$[0]') NOT IN ('external-pending','retention-pending')
       AND NOT EXISTS(SELECT 1 FROM logging_outbox o WHERE json_extract(o.payload,'$.tenantId')=r.tenant AND json_extract(o.payload,'$.source')=r.source AND json_extract(o.payload,'$.requestId')=r.request)
     UNION ALL
     SELECT 'marker' AS kind,l.tenant AS tenantId,l.source,l.record AS id,l.retirement_version AS version
@@ -100,6 +100,36 @@ export function createSqliteLifecycleJournal(path, capacity = 100000) {
       AND NOT EXISTS(SELECT 1 FROM logging_diagnostics d WHERE d.tenant=s.tenant AND d.source=s.source)
   `
   return {
+    async expiredScoped(request,before) {
+      if(!Number.isSafeInteger(request.limit)||request.limit<1||request.limit>100||!Number.isFinite(Date.parse(before)))throw new Error('LOG_INVALID_LIMIT')
+      return db.prepare('SELECT tenant AS tenantId,source,record AS id FROM logging_diagnostics WHERE tenant=? AND source=? AND record>? AND receipt<=? ORDER BY record LIMIT ?').all(request.tenantId,request.source,request.after??'',Date.parse(before),request.limit)
+    },
+    async reserveRetention(request,subjectId,evidenceRef) {
+      const {tenantId,source,requestId,limit,after}=request
+      const fingerprint=JSON.stringify(['retention-pending',subjectId,evidenceRef,{limit,after:after??null}])
+      try {
+        db.exec('BEGIN IMMEDIATE')
+        const previous=lookup.get(tenantId,source,requestId)
+        if(previous){db.exec('ROLLBACK');return previous.fingerprint===fingerprint?'uncertain':'conflict'}
+        if(requestFull()||eventFull()){db.exec('ROLLBACK');return 'full'}
+        ;insertRequest.run(tenantId,source,requestId,fingerprint)
+        db.exec('COMMIT');return 'reserved'
+      }catch{try{db.exec('ROLLBACK')}catch{}return 'uncertain'}
+    },
+    async finishRetention(request,result,stamp) {
+      const {tenantId,source,requestId,limit,after}=request
+      try {
+        db.exec('BEGIN IMMEDIATE')
+        const previous=db.prepare('SELECT fingerprint FROM logging_requests WHERE tenant=? AND source=? AND request=?').get(tenantId,source,requestId)
+        const value=previous?JSON.parse(previous.fingerprint):null
+        if(!Array.isArray(value)||value[0]!=='retention-pending'||JSON.stringify(value[3])!==JSON.stringify({limit,after:after??null})){db.exec('ROLLBACK');return 'uncertain'}
+        const event={version:1,id:randomUUID(),type:'logging.retention.processed',tenantId,source,requestId,subjectId:value[1],evidenceRef:value[2],committedAt:stamp,removed:result.removed,held:result.held,unknown:result.unknown,next:result.next}
+        const fingerprint=JSON.stringify(['retention',value[1],value[2],value[3],{removed:result.removed,held:result.held,unknown:result.unknown,next:result.next}])
+        ;db.prepare('UPDATE logging_requests SET fingerprint=?,retirement_version=lower(hex(randomblob(16))) WHERE tenant=? AND source=? AND request=?').run(fingerprint,tenantId,source,requestId)
+        ;insertEvent.run(event.id,JSON.stringify(event))
+        db.exec('COMMIT');return 'committed'
+      }catch{try{db.exec('ROLLBACK')}catch{}return 'uncertain'}
+    },
     async readOperation({tenantId,source,requestId}) {
       const row=db.prepare('SELECT fingerprint FROM logging_requests WHERE tenant=? AND source=? AND request=?').get(tenantId,source,requestId)
       const recovery=db.prepare('SELECT mode,state FROM logging_delivery_recovery WHERE tenant=? AND source=? AND request=?').get(tenantId,source,requestId)

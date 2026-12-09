@@ -21,6 +21,8 @@ export function useLoggingApi(){
           const {mode:_,...body}=input as Record<string,unknown>
           return await post('/api/logging/delivery/'+(operation==='delivery.retry'?'retry':'reconcile'),body)
         }
+        case 'operation':return await get('/api/logging/operations/'+encodeURIComponent(String(q.requestId)),{tenantId:q.tenantId,source:q.source})
+        case 'retention':return await post('/api/logging/retention/run',input)
         case 'provider':return await post('/api/logging/provider-lifecycle',input)
         default:throw new Error('Unsupported Logging operation')
       }

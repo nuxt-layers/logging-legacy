@@ -15,5 +15,11 @@ export function operationProjection(fingerprint,recovery) {
     if(!detail||!['provider','policy'].includes(detail.kind))throw new Error('LOG_JOURNAL')
     return {action:detail.kind==='policy'?'policy.change':'provider',outcome:kind==='external'?(detail.kind==='policy'?'committed':'confirmed'):'uncertain'}
   }
+  if(kind==='retention-pending')return {action:'retention.run',outcome:'uncertain'}
+  if(kind==='retention'){
+    const result=value[4]
+    if(!result||![result.removed,result.held,result.unknown].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100)||(result.next!==null&&(typeof result.next!=='string'||result.next.length>96)))throw new Error('LOG_JOURNAL')
+    return {action:'retention.run',outcome:'completed',removed:result.removed,held:result.held,unknown:result.unknown,next:result.next}
+  }
   throw new Error('LOG_JOURNAL')
 }

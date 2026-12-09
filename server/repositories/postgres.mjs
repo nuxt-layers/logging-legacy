@@ -46,7 +46,7 @@ export async function createPostgresDiagnosticStore(pool, capacity=100000) {
       await client.query('SELECT pg_advisory_xact_lock($1::bigint)',[lock])
       // Scoped reads are restricted by RLS as well as explicit query predicates.
       // Owner operations require cross-scope capacity, retention or journal access.
-      const tenant=name==='load'?args[0]:['visibility','retentionRecord','readOperation'].includes(name)?args[0].tenantId:null
+      const tenant=name==='load'?args[0]:['visibility','retentionRecord','readOperation','expiredScoped'].includes(name)?args[0].tenantId:null
       await client.query("SELECT set_config('logging.scope',$1,true),set_config('logging.tenant',$2,true)",[tenant===null?'owner':'tenant',tenant??''])
       const db=transactionAdapter(client)
       const operations=makeOperations(db,capacity)
@@ -66,7 +66,7 @@ export async function createPostgresDiagnosticStore(pool, capacity=100000) {
       (SELECT rolbypassrls OR rolsuper FROM pg_roles WHERE rolname=current_user) AS bypass`)
     if(!r||r.version<180000||r.version>=190000||r.schema_version!==1||r.role!=='nl_logging_runtime'||r.bypass!==false)throw new Error('LOG_DATABASE_INCOMPATIBLE')
   }finally{client.release()}
-  const methods=['readOperation','retirementCandidates','retire','health','observeSink','reserveExternal','save','load','reserveDeliveryRecovery','finishDeliveryRecovery','updateDelivery','expired','retentionRecord','expire','commit','recordExternalObservation','recordExportRelease','visibility','pending','acknowledge']
+  const methods=['expiredScoped','reserveRetention','finishRetention','readOperation','retirementCandidates','retire','health','observeSink','reserveExternal','save','load','reserveDeliveryRecovery','finishDeliveryRecovery','updateDelivery','expired','retentionRecord','expire','commit','recordExternalObservation','recordExportRelease','visibility','pending','acknowledge']
   return {...Object.fromEntries(methods.map(name=>[name,(...args)=>execute(name,args)])),maintenance:{
     acknowledgedBefore:(...args)=>execute('acknowledgedBefore',args,true),
     removeAcknowledged:(...args)=>execute('removeAcknowledged',args,true)
@@ -85,7 +85,7 @@ function makeOperations(db,capacity) {
   const requestCount=db.prepare('SELECT COUNT(*)::integer AS n FROM logging_requests')
   const markerCount=db.prepare('SELECT COUNT(*)::integer AS n FROM logging_lifecycle')
   const eventCount=db.prepare('SELECT COUNT(*)::integer AS n FROM logging_outbox')
-  const reservations=db.prepare("SELECT COUNT(*)::integer AS n FROM logging_requests WHERE (fingerprint::jsonb->>0)='external-pending'")
+  const reservations=db.prepare("SELECT COUNT(*)::integer AS n FROM logging_requests WHERE (fingerprint::jsonb->>0) IN ('external-pending','retention-pending')")
   const pendingCount=db.prepare('SELECT COUNT(*)::integer AS n FROM logging_outbox WHERE acknowledged=0')
   const oldestPending=db.prepare("SELECT (payload::jsonb->>'committedAt') AS stamp FROM logging_outbox WHERE acknowledged=0 ORDER BY seq LIMIT 1")
   const eventFull=async()=>(await eventCount.get()).n+(await reservations.get()).n>=capacity
@@ -97,7 +97,7 @@ function makeOperations(db,capacity) {
   const eligible = `
     SELECT 'request' AS kind,r.tenant AS tenantId,r.source,r.request AS id,r.retirement_version AS version
     FROM logging_requests r
-    WHERE (r.fingerprint::jsonb->>0)!='external-pending'
+    WHERE (r.fingerprint::jsonb->>0) NOT IN ('external-pending','retention-pending')
       AND NOT EXISTS(SELECT 1 FROM logging_outbox o WHERE (o.payload::jsonb->>'tenantId')=r.tenant AND (o.payload::jsonb->>'source')=r.source AND (o.payload::jsonb->>'requestId')=r.request)
     UNION ALL
     SELECT 'marker' AS kind,l.tenant AS tenantId,l.source,l.record AS id,l.retirement_version AS version
@@ -118,6 +118,36 @@ function makeOperations(db,capacity) {
       AND NOT EXISTS(SELECT 1 FROM logging_diagnostics d WHERE d.tenant=s.tenant AND d.source=s.source)
   `
   return {
+    async expiredScoped(request,before) {
+      if(!Number.isSafeInteger(request.limit)||request.limit<1||request.limit>100||!Number.isFinite(Date.parse(before)))throw new Error('LOG_INVALID_LIMIT')
+      return (await db.prepare('SELECT tenant AS tenantId,source,record AS id FROM logging_diagnostics WHERE tenant=? AND source=? AND record>? AND receipt<=? ORDER BY record LIMIT ?').all(request.tenantId,request.source,request.after??'',Date.parse(before),request.limit))
+    },
+    async reserveRetention(request,subjectId,evidenceRef) {
+      const {tenantId,source,requestId,limit,after}=request
+      const fingerprint=JSON.stringify(['retention-pending',subjectId,evidenceRef,{limit,after:after??null}])
+      try {
+        await db.exec('BEGIN IMMEDIATE')
+        const previous=(await lookup.get(tenantId,source,requestId))
+        if(previous){await db.exec('ROLLBACK');return previous.fingerprint===fingerprint?'uncertain':'conflict'}
+        if((await requestFull())||(await eventFull())){await db.exec('ROLLBACK');return 'full'}
+        ;(await insertRequest.run(tenantId,source,requestId,fingerprint))
+        await db.exec('COMMIT');return 'reserved'
+      }catch{try{await db.exec('ROLLBACK')}catch{}return 'uncertain'}
+    },
+    async finishRetention(request,result,stamp) {
+      const {tenantId,source,requestId,limit,after}=request
+      try {
+        await db.exec('BEGIN IMMEDIATE')
+        const previous=(await db.prepare('SELECT fingerprint FROM logging_requests WHERE tenant=? AND source=? AND request=?').get(tenantId,source,requestId))
+        const value=previous?JSON.parse(previous.fingerprint):null
+        if(!Array.isArray(value)||value[0]!=='retention-pending'||JSON.stringify(value[3])!==JSON.stringify({limit,after:after??null})){await db.exec('ROLLBACK');return 'uncertain'}
+        const event={version:1,id:randomUUID(),type:'logging.retention.processed',tenantId,source,requestId,subjectId:value[1],evidenceRef:value[2],committedAt:stamp,removed:result.removed,held:result.held,unknown:result.unknown,next:result.next}
+        const fingerprint=JSON.stringify(['retention',value[1],value[2],value[3],{removed:result.removed,held:result.held,unknown:result.unknown,next:result.next}])
+        ;(await db.prepare('UPDATE logging_requests SET fingerprint=?,retirement_version=gen_random_uuid()::text WHERE tenant=? AND source=? AND request=?').run(fingerprint,tenantId,source,requestId))
+        ;(await insertEvent.run(event.id,JSON.stringify(event)))
+        await db.exec('COMMIT');return 'committed'
+      }catch{try{await db.exec('ROLLBACK')}catch{}return 'uncertain'}
+    },
     async readOperation({tenantId,source,requestId}) {
       const row=(await db.prepare('SELECT fingerprint FROM logging_requests WHERE tenant=? AND source=? AND request=?').get(tenantId,source,requestId))
       const recovery=(await db.prepare('SELECT mode,state FROM logging_delivery_recovery WHERE tenant=? AND source=? AND request=?').get(tenantId,source,requestId))
