@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "logging",
+  "name": "Logging",
+  "description": "Framework-independent sanitised diagnostic intake, scoped access, delivery and lifecycle service with optional Nuxt presentation.",
+  "kind": "service",
+  "subtype": "service",
+  "classification": "foundation",
+  "implementation": [
+    "typescript",
+    "nuxt-layer"
+  ],
+  "deployment": [
+    "in-process"
+  ],
+  "ownership": "technical",
+  "repository": "nuxt-layers/logging",
+  "contract": "CONTRACT.md",
+  "provides": [
+    {
+      "id": "diagnostic-intake",
+      "contractVersion": "1"
+    },
+    {
+      "id": "diagnostic-query",
+      "contractVersion": "1"
+    },
+    {
+      "id": "diagnostic-lifecycle",
+      "contractVersion": "1"
+    }
+  ],
+  "requires": [],
+  "presentation": "optional"
+}

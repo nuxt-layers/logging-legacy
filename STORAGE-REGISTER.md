@@ -19,3 +19,5 @@ Request identities and lifecycle markers now have opaque retirement versions (ra
 SQLite `logging_delivery_recovery` stores scoped request, record, destination, mode, subject, approval and outcome evidence references and timestamp. Capacity is bounded; governed retirement is available for definitive recovery identities.
 
 Recovery metadata and sink projections now carry opaque retirement versions. Definitive recovery identities are eligible only after record removal; unresolved identities remain protected. Sink projection retirement requires no scoped diagnostics or matching outbox references and independent authority.
+
+Scoped retention request reservations and outcomes are persisted with tenant/source, request identity, opaque approval/subject references, counts and continuation. Pending work is not silently replayed; incomplete processing is uncertain. The same preservation and backup obligations apply to PostgreSQL and SQLite. Operation projections exclude fingerprints and diagnostic contents. Logging itself stores no browser session credentials.
