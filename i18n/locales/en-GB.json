@@ -76,6 +76,10 @@
     "sampleEvery": "Sample every",
     "policyRevision": "Policy revision",
     "empty": "No matching diagnostic records.",
-    "emptyDelivery": "No matching delivery records."
+    "emptyDelivery": "No matching delivery records.",
+    "runRetention": "Process expired records",
+    "retentionCursor": "Continuation record identifier (optional)",
+    "retentionScope": "Process at most 20 records in the selected tenant and source. Held or uncertain records remain preserved. A continuation may be required.",
+    "operationStatus": "Check request status"
   }
 }

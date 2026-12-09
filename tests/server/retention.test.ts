@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createLogging } from '../../src/index.ts'
+import { createLogging } from '../../server/index.ts'
 const stamp='2026-11-26T00:00:00Z'
 const event={tenantId:'a',subjectId:'operator',assurance:null,source:'worker'}
 test('purpose retention narrows global limit and rejects unapproved purposes',async()=>{
