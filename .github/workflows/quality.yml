@@ -21,6 +21,11 @@ jobs:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
       - run: npm exec --yes --package=corepack@0.36.0 -- corepack pnpm install --frozen-lockfile
+      - name: Verify canonical toolchain
+        if: ${{ matrix.node == '26.14.0' }}
+        run: npm exec --yes --package=corepack@0.36.0 -- corepack pnpm toolchain:verify
+      - run: npm exec --yes --package=corepack@0.36.0 -- corepack pnpm check:layout
+      - run: npm exec --yes --package=corepack@0.36.0 -- corepack pnpm check:package
       - run: npm exec --yes --package=corepack@0.36.0 -- corepack pnpm typecheck
       - run: npm exec --yes --package=corepack@0.36.0 -- corepack pnpm test
       - run: git diff --exit-code -- dist
