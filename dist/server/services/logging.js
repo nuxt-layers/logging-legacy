@@ -925,6 +925,84 @@ export function createLogging(options) {
             return { status: 'unavailable' };
         }
     }
+    // Operator retention is a bounded, independently approved tenant/source page.
+    async function runRetention(event, input) {
+        if (!plain(input) || !fields(input, ['tenantId', 'source', 'requestId', 'limit', 'after']) || !token(input.tenantId) || !token(input.source) || !token(input.requestId) || !bounded(input.limit, 100) || (input.after !== undefined && !token(input.after)))
+            return { status: 'rejected' };
+        const request = { tenantId: input.tenantId, source: input.source, requestId: input.requestId, limit: input.limit, after: input.after };
+        const resource = { tenantId: request.tenantId, source: request.source, requestId: request.requestId, limit: request.limit };
+        const caller = await lifecycleCaller(event, 'retention.run', resource);
+        if (!caller)
+            return { status: 'rejected' };
+        if (!store?.expiredScoped || !store.reserveRetention || !store.finishRetention || !options.retentionAuthority || busy || lifecycleBusy || closing || closed)
+            return { status: 'unavailable' };
+        beginLifecycle();
+        let reserved = false;
+        try {
+            const approval = await approve('retention.run', caller, request.requestId, request);
+            if (approval.status !== 'approved')
+                return { status: approval.status === 'blocked' ? 'blocked' : 'unavailable' };
+            if (approval.preservation !== 'clear')
+                return { status: approval.preservation === 'held' ? 'blocked' : 'unavailable' };
+            const current = await lifecycleCaller(event, 'retention.run', resource);
+            if (!current || current.subjectId !== caller.subjectId)
+                return { status: 'rejected' };
+            if (closing || closed)
+                return { status: 'unavailable' };
+            const t = time();
+            if (t.quality !== 'verified')
+                return { status: 'unavailable' };
+            const reservation = await store.reserveRetention(request, caller.subjectId, approval.evidenceRef);
+            if (reservation !== 'reserved')
+                return { status: reservation === 'conflict' ? 'rejected' : reservation === 'full' ? 'unavailable' : 'uncertain' };
+            reserved = true;
+            const targets = await store.expiredScoped(request, t.instant);
+            if (targets.length > request.limit)
+                throw new Error('LOG_JOURNAL');
+            let removed = 0, held = 0, unknown = 0;
+            for (const target of targets) {
+                if (target.tenantId !== request.tenantId || target.source !== request.source || !token(target.id))
+                    throw new Error('LOG_JOURNAL');
+                if (closing || closed)
+                    return { status: 'uncertain' };
+                const record = await store.retentionRecord(target);
+                if (!record || record.tenantId !== target.tenantId || record.source !== target.source || record.id !== target.id)
+                    continue;
+                const cutoff = new Date(t.ms - retentionFor(record)).toISOString();
+                if (Date.parse(record.receiptTime) > Date.parse(cutoff))
+                    continue;
+                const decision = await options.retentionAuthority.resolvePreservation(target);
+                const latest = await lifecycleCaller(event, 'retention.run', { ...resource, id: target.id });
+                if (!latest || latest.subjectId !== caller.subjectId)
+                    return { status: 'uncertain' };
+                if (decision === 'held') {
+                    held++;
+                    continue;
+                }
+                if (decision !== 'clear') {
+                    unknown++;
+                    continue;
+                }
+                if (closing || closed)
+                    return { status: 'uncertain' };
+                if (await store.expire(target, cutoff, t.instant) === 'removed')
+                    removed++;
+            }
+            const result = { status: 'completed', requestId: request.requestId, removed, held, unknown, next: targets.length === request.limit ? targets.at(-1).id : null };
+            if (await store.finishRetention(request, result, time().instant) !== 'committed')
+                return { status: 'uncertain' };
+            const final = await lifecycleCaller(event, 'retention.run', resource);
+            if (!final || final.subjectId !== caller.subjectId)
+                return { status: 'rejected' };
+            return result;
+        }
+        catch {
+            return { status: reserved ? 'uncertain' : 'unavailable' };
+        }
+        finally {
+            endLifecycle();
+        }
+    }
     async function maintainRetention(limit = 20) {
         if (!store || !options.retentionAuthority || busy || lifecycleBusy || closing || closed || !bounded(limit, 100))
             return { status: 'unavailable', removed: 0, held: 0 };
@@ -1079,5 +1157,5 @@ export function createLogging(options) {
                 clearTimeout(timer);
         }
     }
-    return { hasAuthenticatedCaller, presentationAccess, readOperation, readSources, recoverDelivery, maintainRetirement, journalHealth, runProviderLifecycle, changePolicy, maintainJournal, maintainRetention, relayLifecycle, submit, submitNormalised, readDiagnostics, readDeliveryState, readEffectivePolicy, readPipelineHealth, exportDiagnostics, eraseDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'erase', target, requestId), restrictDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'restrict', target, requestId), hostHealth: () => ({ state: closed || quarantined.size ? 'degraded' : (busy || lifecycleBusy || relayBusy) ? 'busy' : 'unknown', lastDelivery, drops, uncertain, sinkObservationFailures, buffered: rows.length, intake: { ...intake }, activeIntake: busy ? 1 : 0, activeAgeMs: activeSince === null ? null : Math.max(0, performance.now() - activeSince), retainedProcessLocal: rows.length, storage: store ? 'durable' : 'process-local', quarantined: [...quarantined] }), close, shutdown };
+    return { hasAuthenticatedCaller, presentationAccess, readOperation, runRetention, readSources, recoverDelivery, maintainRetirement, journalHealth, runProviderLifecycle, changePolicy, maintainJournal, maintainRetention, relayLifecycle, submit, submitNormalised, readDiagnostics, readDeliveryState, readEffectivePolicy, readPipelineHealth, exportDiagnostics, eraseDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'erase', target, requestId), restrictDiagnostic: (event, target, requestId) => changeLocalRecord(event, 'restrict', target, requestId), hostHealth: () => ({ state: closed || quarantined.size ? 'degraded' : (busy || lifecycleBusy || relayBusy) ? 'busy' : 'unknown', lastDelivery, drops, uncertain, sinkObservationFailures, buffered: rows.length, intake: { ...intake }, activeIntake: busy ? 1 : 0, activeAgeMs: activeSince === null ? null : Math.max(0, performance.now() - activeSince), retainedProcessLocal: rows.length, storage: store ? 'durable' : 'process-local', quarantined: [...quarantined] }), close, shutdown };
 }

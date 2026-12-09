@@ -14,14 +14,14 @@ export type DeliveryState = { target:string; status:'delivered'|'exhausted'|'unc
 export type DeliveryRecoveryRequest = {target:LifecycleTarget;destination:string;requestId:string;mode:'retry'|'reconcile'}
 export type DeliveryRecoveryResult = {status:'delivered'|'refused'|'uncertain'|'blocked'|'rejected'|'unavailable'}
 export type DeliveryRecoveryEvidence = {status:'delivered'|'refused';evidenceRef:string}|{status:'uncertain'}
-export type LifecycleAction = 'export' | 'erase' | 'restrict' | 'recover' | 'policy.change' | 'delivery.retry' | 'delivery.reconcile'
+export type LifecycleAction = 'retention.run' | 'export' | 'erase' | 'restrict' | 'recover' | 'policy.change' | 'delivery.retry' | 'delivery.reconcile'
 export type LifecycleTarget = { tenantId:string; source:string; id:string }
 export type LifecycleApproval = {
   action:LifecycleAction
   caller:Caller
   requestId:string
   destination?:string
-  target:LifecycleTarget | DiagnosticQuery | PolicyChange
+  target:LifecycleTarget | DiagnosticQuery | PolicyChange | RetentionRequest
 }
 export type LifecycleDecision =
   | { status:'approved'; evidenceRef:string; preservation:'clear'|'held'|'unknown' }
@@ -35,6 +35,8 @@ export type ExportResult =
 export type LifecycleEvent = Readonly<SinkObservation & {version:1;id:string;type:'logging.sink.degraded'|'logging.sink.recovered'}> | Readonly<ExternalObservation & {version:1;id:string;type:'logging.external.confirmation.observed'}> | Readonly<{
   version:1; id:string; type:'logging.restricted'|'logging.erased'; tenantId:string; source:string;
   recordId:string; requestId:string; subjectId:string; evidenceRef:string; committedAt:string
+}> | Readonly<{
+  version:1; id:string; type:'logging.retention.processed'; tenantId:string; source:string; requestId:string; subjectId:string; evidenceRef:string; committedAt:string; removed:number; held:number; unknown:number; next:string|null
 }> | Readonly<{
   version:1; id:string; type:'logging.expired'; tenantId:string; source:string; recordId:string; committedAt:string
 }> | Readonly<{
@@ -59,6 +61,9 @@ export type LifecycleCommit = {
 }
 export type StoredDiagnostic = { record:RecordEntry; delivery:DeliveryState[] }
 export type DiagnosticStore = LifecycleJournal & {
+  expiredScoped?(request:RetentionRequest,before:string):Promise<LifecycleTarget[]>
+  reserveRetention?(request:RetentionRequest,subjectId:string,evidenceRef:string):Promise<'reserved'|'conflict'|'full'|'uncertain'>
+  finishRetention?(request:RetentionRequest,result:Extract<RetentionResult,{status:'completed'}>,stamp:string):Promise<'committed'|'uncertain'>
   reserveDeliveryRecovery?(request:DeliveryRecoveryRequest,expected:DeliveryState,subjectId:string,evidenceRef:string,stamp:string):Promise<'reserved'|'blocked'|'full'|'uncertain'>
   finishDeliveryRecovery?(request:DeliveryRecoveryRequest,result:DeliveryRecoveryEvidence,stamp:string):Promise<'committed'|'uncertain'>
   save(entry:StoredDiagnostic,capacity:number):Promise<'stored'|'full'|'uncertain'>
@@ -81,7 +86,9 @@ export type JournalRetentionAuthority = {
   resolvePreservation(event:LifecycleEvent):Promise<PreservationDecision>
 }
 export type OperationScope = { tenantId:string; source:string; requestId:string }
-export type OperationState = { action:'erase'|'restrict'|'export'|'provider'|'policy.change'|'delivery.retry'|'delivery.reconcile'; outcome:'committed'|'confirmed'|'uncertain'|'delivered'|'refused'|'completed' }
+export type RetentionRequest = OperationScope & {limit:number; after?:string}
+export type RetentionResult = {status:'completed'; requestId:string; removed:number; held:number; unknown:number; next:string|null} | {status:'blocked'|'rejected'|'unavailable'|'uncertain'}
+export type OperationState = { action:'retention.run'|'erase'|'restrict'|'export'|'provider'|'policy.change'|'delivery.retry'|'delivery.reconcile'; outcome:'committed'|'confirmed'|'uncertain'|'delivered'|'refused'|'completed'; removed?:number; held?:number; unknown?:number; next?:string|null }
 export type OperationResult = { status:'completed'; operation:OperationState|null } | {status:'rejected'|'unavailable'}
 export type LifecycleJournal = {
   readOperation?(scope:OperationScope):Promise<OperationState|null>
