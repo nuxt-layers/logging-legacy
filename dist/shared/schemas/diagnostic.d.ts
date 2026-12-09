@@ -1,4 +1,4 @@
-import type { Rule, Diagnostic, Severity } from '../contracts/types.ts';
+import type { Rule, Diagnostic, Severity } from '../types/logging.ts';
 export declare const token: (v: unknown) => v is string;
 export declare const instant: (v: unknown) => v is string;
 export declare const levels: readonly Severity[];

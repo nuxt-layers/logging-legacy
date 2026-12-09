@@ -1,2 +1,2 @@
-import type { DiagnosticStore } from '../contracts/types.ts'
+import type { DiagnosticStore } from '../../shared/types/logging.ts'
 export declare function createSqliteLifecycleJournal(path:string, capacity?:number):DiagnosticStore & {close():void}

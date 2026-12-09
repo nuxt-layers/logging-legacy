@@ -1,4 +1,4 @@
-import type { DiagnosticStore } from '../contracts/types.ts'
+import type { DiagnosticStore } from '../../shared/types/logging.ts'
 export interface LoggingPool {
  connect(): Promise<{
   query(text:string,values?:any[]):Promise<{rows:any[];rowCount:number|null}>

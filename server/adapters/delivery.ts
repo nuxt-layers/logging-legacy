@@ -1,4 +1,4 @@
-import type { Sink, RecordEntry, Delivery } from '../contracts/types.ts'
+import type { Sink, RecordEntry, Delivery } from '../../shared/types/logging.ts'
 // Retry only an explicit refusal (provider guarantees no write); uncertainty is never replayed.
 export async function deliver(sink:Sink,record:RecordEntry,timeout:number,maxAttempts:number,parent:AbortSignal) {
   let outcome:Delivery='refused',attempts=0

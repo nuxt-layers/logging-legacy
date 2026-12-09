@@ -1,6 +1,6 @@
-import type { Options, RecordEntry, Delivery, Diagnostic, Receipt, DiagnosticQuery, DeliveryState, Policy, Caller, LifecycleTarget, LifecycleAction, LifecycleResult, ExportResult, LifecycleDecision, LifecyclePublisher, ProviderLifecycleRequest, ProviderLifecycleResult, PolicyChange, PolicyChangeResult, AccessResource, ExternalObservation, ExternalIntent, RetirementCandidate, DeliveryRecoveryRequest, DeliveryRecoveryResult, DeliveryRecoveryEvidence } from '../contracts/types.ts'
-import { token, instant, bounded, levels, compileRules, effectiveRules, validateDiagnostic, diagnosticCode, plain, fields } from '../policy/validation.ts'
-import { deliver } from '../sinks/delivery.ts'
+import type { Options, RecordEntry, Delivery, Diagnostic, Receipt, DiagnosticQuery, DeliveryState, Policy, Caller, LifecycleTarget, LifecycleAction, LifecycleResult, ExportResult, LifecycleDecision, LifecyclePublisher, ProviderLifecycleRequest, ProviderLifecycleResult, PolicyChange, PolicyChangeResult, AccessResource, ExternalObservation, ExternalIntent, RetirementCandidate, DeliveryRecoveryRequest, DeliveryRecoveryResult, DeliveryRecoveryEvidence } from '../../shared/types/logging.ts'
+import { token, instant, bounded, levels, compileRules, effectiveRules, validateDiagnostic, diagnosticCode, plain, fields } from '../../shared/schemas/diagnostic.ts'
+import { deliver } from '../adapters/delivery.ts'
 
 export function createLogging<E>(options: Options<E>) {
   const capacity = options.capacity ?? 1000
@@ -83,11 +83,31 @@ export function createLogging<E>(options: Options<E>) {
       if(row && ms-Date.parse(row.record.receiptTime)>=retentionFor(row.record)) rows.splice(i,1)
     }
   }
+  // Authentication and resource decisions are supplied by the trusted IAM composition.
+  async function hasAuthenticatedCaller(event:E):Promise<boolean> {
+    try {
+      const caller=await options.resolveCaller(event)
+      return !!caller && token(caller.tenantId)
+    } catch { return false }
+  }
+  async function presentationAccess(event:E):Promise<'allowed'|'unauthenticated'|'denied'> {
+    try {
+      const caller=await options.resolveCaller(event)
+      if(!caller||!token(caller.tenantId)||!token(caller.subjectId))return 'unauthenticated'
+      return (await options.decide(caller,'logging.presentation.read',{tenantId:caller.tenantId,source:'logging'})).allowed===true?'allowed':'denied'
+    } catch { return 'denied' }
+  }
   async function authorised(event:E,action:string,resource:AccessResource) {
     const {tenantId,source}=resource
     try {
       const caller=await options.resolveCaller(event)
-      return !!caller && caller.tenantId===tenantId && token(tenantId) && token(source) && (await options.decide(caller,action,Object.freeze({...resource}))).allowed===true
+      if(!caller||!token(caller.tenantId)||!token(tenantId)||!token(source))return false
+      const target=Object.freeze({...resource})
+      if(caller.tenantId!==tenantId) {
+        if(!['logging.read','logging.delivery.read','logging.health.read','logging.health.scope.read','logging.policy.read'].includes(action)||!options.decideDelegatedRead)return false
+        if((await options.decideDelegatedRead(caller,action,target)).allowed!==true)return false
+      }
+      return (await options.decide(caller,action,target)).allowed===true
     } catch { return false }
   }
   async function policy(tenantId:string,source:string):Promise<Policy|null> {
@@ -250,15 +270,17 @@ export function createLogging<E>(options: Options<E>) {
   async function readSources(event:E,scope:{tenantId:string}):Promise<{status:'completed'|'rejected'|'unavailable';sources:string[]}> {
     if(!plain(scope)||!fields(scope,['tenantId'])||!token(scope.tenantId))return {status:'rejected',sources:[]}
     try {
+      const tenantId=scope.tenantId
       const caller=await options.resolveCaller(event)
-      if(!caller||caller.tenantId!==scope.tenantId)return {status:'rejected',sources:[]}
+      if(!caller||!token(caller.tenantId)||(caller.tenantId!==tenantId&&!options.decideDelegatedRead))return {status:'rejected',sources:[]}
       const sources:string[]=[]
       for(const source of [...new Set([...floors.values()].map(r=>r.source))].sort()){
-        const resource={tenantId:scope.tenantId,source}
-        if(await authorised(event,'logging.read',resource)&&await policy(scope.tenantId,source))sources.push(source)
+        const resource={tenantId,source}
+        if(await authorised(event,'logging.read',resource)&&await policy(tenantId,source))sources.push(source)
       }
       if(closing||closed)return {status:'unavailable',sources:[]}
-      for(const source of sources)if(!await authorised(event,'logging.read',{tenantId:scope.tenantId,source}))return {status:'rejected',sources:[]}
+      for(const source of sources)if(!await authorised(event,'logging.read',{tenantId,source}))return {status:'rejected',sources:[]}
+      if(caller.tenantId!==tenantId&&!sources.length)return {status:'rejected',sources:[]}
       return {status:'completed',sources}
     }catch{return {status:'unavailable',sources:[]}}
   }
@@ -268,6 +290,7 @@ export function createLogging<E>(options: Options<E>) {
     if(!await authorised(event,'logging.policy.read',{tenantId,source})) return {status:'rejected' as const}
     try {
       const p=await policy(tenantId,source)
+      if(!await authorised(event,'logging.policy.read',{tenantId,source}))return {status:'rejected' as const}
       return p?{status:'completed' as const,policy:structuredClone(p)}:{status:'unavailable' as const}
     } catch {return {status:'unavailable' as const}}
   }
@@ -668,5 +691,5 @@ export function createLogging<E>(options: Options<E>) {
       return await Promise.race([Promise.allSettled(pending).then(()=>({status:'completed' as const})),new Promise<{status:'uncertain'}>(resolve=>{timer=setTimeout(()=>resolve({status:'uncertain'}),timeout)})])
     } finally {if(timer!==undefined)clearTimeout(timer)}
   }
-  return {readSources,recoverDelivery,maintainRetirement,journalHealth,runProviderLifecycle,changePolicy,maintainJournal,maintainRetention,relayLifecycle,submit,submitNormalised,readDiagnostics,readDeliveryState,readEffectivePolicy,readPipelineHealth,exportDiagnostics,eraseDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'erase',target,requestId),restrictDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'restrict',target,requestId),hostHealth:()=>({state:closed||quarantined.size?'degraded' as const:(busy||lifecycleBusy||relayBusy)?'busy' as const:'unknown' as const,lastDelivery,drops,uncertain,sinkObservationFailures,buffered:rows.length,intake:{...intake},activeIntake:busy?1:0,activeAgeMs:activeSince===null?null:Math.max(0,performance.now()-activeSince),retainedProcessLocal:rows.length,storage:store?'durable' as const:'process-local' as const,quarantined:[...quarantined]}),close,shutdown}
+  return {hasAuthenticatedCaller,presentationAccess,readSources,recoverDelivery,maintainRetirement,journalHealth,runProviderLifecycle,changePolicy,maintainJournal,maintainRetention,relayLifecycle,submit,submitNormalised,readDiagnostics,readDeliveryState,readEffectivePolicy,readPipelineHealth,exportDiagnostics,eraseDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'erase',target,requestId),restrictDiagnostic:(event:E,target:LifecycleTarget,requestId:string)=>changeLocalRecord(event,'restrict',target,requestId),hostHealth:()=>({state:closed||quarantined.size?'degraded' as const:(busy||lifecycleBusy||relayBusy)?'busy' as const:'unknown' as const,lastDelivery,drops,uncertain,sinkObservationFailures,buffered:rows.length,intake:{...intake},activeIntake:busy?1:0,activeAgeMs:activeSince===null?null:Math.max(0,performance.now()-activeSince),retainedProcessLocal:rows.length,storage:store?'durable' as const:'process-local' as const,quarantined:[...quarantined]}),close,shutdown}
 }

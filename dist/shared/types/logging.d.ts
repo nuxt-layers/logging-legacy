@@ -333,6 +333,11 @@ export type Options<E> = {
         allowed: boolean;
         reason: string;
     }>;
+    /** IAM must establish an explicit, currently valid descendant read grant; absence denies cross-tenant reads. */
+    decideDelegatedRead?(caller: Caller, action: string, resource: AccessResource): Promise<{
+        allowed: boolean;
+        reason: string;
+    }>;
     now(): {
         instant: string;
         quality: 'verified' | 'degraded' | 'unknown';

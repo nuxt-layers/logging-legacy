@@ -109,6 +109,8 @@ export type Options<E> = {
   resolveCaller(event: E): Promise<Caller | null>
   resolveProducer(event: E): Promise<Producer | null>
   decide(caller: Caller, action: string, resource: AccessResource): Promise<{ allowed: boolean; reason: string }>
+  /** IAM must establish an explicit, currently valid descendant read grant; absence denies cross-tenant reads. */
+  decideDelegatedRead?(caller: Caller, action: string, resource: AccessResource): Promise<{ allowed: boolean; reason: string }>
   now(): { instant: string; quality: 'verified' | 'degraded' | 'unknown' }
   localSink: Sink
   rules: readonly Rule[]

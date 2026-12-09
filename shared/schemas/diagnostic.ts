@@ -1,4 +1,4 @@
-import type { Rule, Diagnostic, Severity } from '../contracts/types.ts'
+import type { Rule, Diagnostic, Severity } from '../types/logging.ts'
 export const token=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/.test(v)
 export const instant=(v:unknown):v is string=>{
   if(typeof v!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(v)||!Number.isFinite(Date.parse(v)))return false
