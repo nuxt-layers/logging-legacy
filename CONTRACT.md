@@ -1,6 +1,6 @@
 # Logging public consumer contract
 
-Contract revision 1 (diagnostic envelope version 1). Development interface; 47 implementation tests passed locally at 18d4d85; independent acceptance and CI remain pending.
+Contract revision 1 (diagnostic envelope version 1). Rebuilt development candidate; verification pending.
 
 Logging is a framework-independent technical diagnostic service. It owns sanitised diagnostic records and their processing/delivery projections. It does not own business transaction outcomes, Audit evidence custody, Observability metrics/traces, Reporting, IAM or legal decisions. Routine Logging failure does not undo a committed business operation.
 
@@ -10,7 +10,7 @@ Logging is a framework-independent technical diagnostic service. It owns sanitis
 {"@nuxt-layers/logging":"github:nuxt-layers/logging#master"}
 ```
 
-Use the accepted development revision; this document describes the current development interface. Node 26.13+ runs compiled ESM JavaScript from dist/index.js; declarations are published at dist/index.d.ts. Git-backed packages include generated dist files, built from source with the pinned TypeScript compiler. Maintainers regenerate and commit dist on source changes; CI checks reproducibility. Consumers do not compile Logging or enable TypeScript stripping in node_modules. The core requires a conforming durable diagnostic store for operational use. Nuxt 4.6.4 is an optional peer target; neither runtime/package integration has yet passed acceptance. Import only from the package root or documented subpaths.
+Use the accepted development revision; this document describes the current development interface. Node 26.13+ runs compiled ESM JavaScript from dist/server/index.js; declarations are published at dist/server/index.d.ts. Git-backed packages include generated dist files, built from source with the pinned TypeScript compiler. Maintainers regenerate and commit dist on source changes; CI checks reproducibility. Consumers do not compile Logging or enable TypeScript stripping in node_modules. The core requires a conforming durable diagnostic store for operational use. Nuxt 4.6.4 is an optional peer target; neither runtime/package integration has yet passed acceptance. Import only from the package root or documented subpaths.
 
 ```ts
 import { createLogging, type Options } from '@nuxt-layers/logging'
@@ -86,14 +86,14 @@ export type DeliveryState = { target:string; status:'delivered'|'exhausted'|'unc
 export type DeliveryRecoveryRequest = {target:LifecycleTarget;destination:string;requestId:string;mode:'retry'|'reconcile'}
 export type DeliveryRecoveryResult = {status:'delivered'|'refused'|'uncertain'|'blocked'|'rejected'|'unavailable'}
 export type DeliveryRecoveryEvidence = {status:'delivered'|'refused';evidenceRef:string}|{status:'uncertain'}
-export type LifecycleAction = 'export' | 'erase' | 'restrict' | 'recover' | 'policy.change' | 'delivery.retry' | 'delivery.reconcile'
+export type LifecycleAction = 'retention.run' | 'export' | 'erase' | 'restrict' | 'recover' | 'policy.change' | 'delivery.retry' | 'delivery.reconcile'
 export type LifecycleTarget = { tenantId:string; source:string; id:string }
 export type LifecycleApproval = {
   action:LifecycleAction
   caller:Caller
   requestId:string
   destination?:string
-  target:LifecycleTarget | DiagnosticQuery | PolicyChange
+  target:LifecycleTarget | DiagnosticQuery | PolicyChange | RetentionRequest
 }
 export type LifecycleDecision =
   | { status:'approved'; evidenceRef:string; preservation:'clear'|'held'|'unknown' }
@@ -107,6 +107,8 @@ export type ExportResult =
 export type LifecycleEvent = Readonly<SinkObservation & {version:1;id:string;type:'logging.sink.degraded'|'logging.sink.recovered'}> | Readonly<ExternalObservation & {version:1;id:string;type:'logging.external.confirmation.observed'}> | Readonly<{
   version:1; id:string; type:'logging.restricted'|'logging.erased'; tenantId:string; source:string;
   recordId:string; requestId:string; subjectId:string; evidenceRef:string; committedAt:string
+}> | Readonly<{
+  version:1; id:string; type:'logging.retention.processed'; tenantId:string; source:string; requestId:string; subjectId:string; evidenceRef:string; committedAt:string; removed:number; held:number; unknown:number; next:string|null
 }> | Readonly<{
   version:1; id:string; type:'logging.expired'; tenantId:string; source:string; recordId:string; committedAt:string
 }> | Readonly<{
@@ -131,6 +133,9 @@ export type LifecycleCommit = {
 }
 export type StoredDiagnostic = { record:RecordEntry; delivery:DeliveryState[] }
 export type DiagnosticStore = LifecycleJournal & {
+  expiredScoped?(request:RetentionRequest,before:string):Promise<LifecycleTarget[]>
+  reserveRetention?(request:RetentionRequest,subjectId:string,evidenceRef:string):Promise<'reserved'|'conflict'|'full'|'uncertain'>
+  finishRetention?(request:RetentionRequest,result:Extract<RetentionResult,{status:'completed'}>,stamp:string):Promise<'committed'|'uncertain'>
   reserveDeliveryRecovery?(request:DeliveryRecoveryRequest,expected:DeliveryState,subjectId:string,evidenceRef:string,stamp:string):Promise<'reserved'|'blocked'|'full'|'uncertain'>
   finishDeliveryRecovery?(request:DeliveryRecoveryRequest,result:DeliveryRecoveryEvidence,stamp:string):Promise<'committed'|'uncertain'>
   save(entry:StoredDiagnostic,capacity:number):Promise<'stored'|'full'|'uncertain'>
@@ -152,7 +157,13 @@ export type JournalRetentionAuthority = {
   retentionMs:number
   resolvePreservation(event:LifecycleEvent):Promise<PreservationDecision>
 }
+export type OperationScope = { tenantId:string; source:string; requestId:string }
+export type RetentionRequest = OperationScope & {limit:number; after?:string}
+export type RetentionResult = {status:'completed'; requestId:string; removed:number; held:number; unknown:number; next:string|null} | {status:'blocked'|'rejected'|'unavailable'|'uncertain'}
+export type OperationState = { action:'retention.run'|'erase'|'restrict'|'export'|'provider'|'policy.change'|'delivery.retry'|'delivery.reconcile'; outcome:'committed'|'confirmed'|'uncertain'|'delivered'|'refused'|'completed'; removed?:number; held?:number; unknown?:number; next?:string|null }
+export type OperationResult = { status:'completed'; operation:OperationState|null } | {status:'rejected'|'unavailable'}
 export type LifecycleJournal = {
+  readOperation?(scope:OperationScope):Promise<OperationState|null>
   commit(command:LifecycleCommit):Promise<'committed'|'duplicate'|'conflict'|'uncertain'|'full'>
   reserveExternal?(intent:ExternalIntent):Promise<'reserved'|'conflict'|'uncertain'|'full'>
   health?():Promise<JournalHealth>
@@ -181,6 +192,8 @@ export type Options<E> = {
   resolveCaller(event: E): Promise<Caller | null>
   resolveProducer(event: E): Promise<Producer | null>
   decide(caller: Caller, action: string, resource: AccessResource): Promise<{ allowed: boolean; reason: string }>
+  /** IAM must establish an explicit, currently valid descendant read grant; absence denies cross-tenant reads. */
+  decideDelegatedRead?(caller: Caller, action: string, resource: AccessResource): Promise<{ allowed: boolean; reason: string }>
   now(): { instant: string; quality: 'verified' | 'degraded' | 'unknown' }
   localSink: Sink
   rules: readonly Rule[]
@@ -209,7 +222,7 @@ export type Options<E> = {
 Host responsibilities:
 
 - E is the host's trusted execution/request context type; do not accept arbitrary browser identity, tenant, producer or assurance labels. resolveProducer authenticates the service/source. resolveCaller resolves the current principal independently.
-- Only an explicit positive decide result permits an operation. Read access additionally requires the caller's tenant to match the requested tenant. No implicit parent/platform-admin rights. Host validates assurance, group/resource scope and policy freshness.
+- Only an explicit positive decide result permits an operation. Cross-tenant diagnostic, delivery, health and effective-policy reads require both an explicit IAM descendant read grant through decideDelegatedRead and the ordinary resource decision. Absent, revoked, ambiguous or failed grants deny access; no upward or sibling access follows from a role. No implicit parent/platform-admin rights. Host validates assurance, group/resource scope and policy freshness.
 - now returns UTC Z time with nondecreasing receipt timestamps. Quality is verified, degraded or unknown; it is recorded, not fabricated. Invalid or regressing time fails processing (internal LOG_CLOCK, surfaced as LOG_PROVIDER during intake or unavailable during reads).
 - localSink is required and bounded. Sink.write receives only a sanitised RecordEntry and an abort signal; delivered acknowledges the write according to that sink's semantics, refused guarantees no write, uncertain means a write may have occurred. Providers must honour cancellation and bound work. Host independently governs sink storage, residency, access, retention and legal holds.
 - Rules contain approved source/code, purpose and numeric/boolean attribute allowlists (max 16), category and optional severity/sampling/destination controls. No passwords, credentials, session tokens, payment data, personal identifiers or raw payloads. Approved identifier provenance and non-personal numeric semantics are host responsibilities.
@@ -218,7 +231,7 @@ Host responsibilities:
 
 ## Client and server functions
 
-`readSources(event, {tenantId})` (HTTP operation `sources`) returns `{status, sources}` with completed/rejected/unavailable status and sorted authorised source identifiers from effective deployment policy; it applies `logging.read` per source. No cross-tenant enumeration or wildcard scope. Empty results do not establish absence of diagnostics.
+`readSources(event, {tenantId})` (HTTP operation `sources`) returns `{status, sources}` with completed/rejected/unavailable status and sorted authorised source identifiers from effective deployment policy; it applies `logging.read` per source. No wildcard scope or automatic cross-tenant enumeration; each requested source requires explicit resource permission and delegated descendant authority where applicable. Empty results do not establish absence of diagnostics.
 
 Server only; no browser-facing API. The service type can be derived publicly as ReturnType<typeof createLogging<E>>. Its callable surface is:
 
@@ -402,7 +415,7 @@ Access decisions receive the validated query filters or exact lifecycle record I
 | logging.provider.erase / restrict / recover | Requested tenantId/source | Additional destination operation permission |
 | logging.policy.change | Requested tenantId/source | Governed policy change |
 
-All require affirmative server-side resource decisions; queries require matching trusted tenant before lookup. Separate permissions are not interchangeable. hostHealth, close and shutdown are composition-root-only, not user-facing permissions. No cross-tenant override or privilege bypass. Local protected commands additionally require independently attributable approval. Provider-level rights and privileged policy mutation require the optional qualified ports; absent ports fail closed. relayLifecycle, maintainRetention and maintainJournal are composition-root-only.
+All require affirmative server-side resource decisions; queries require matching trusted tenant or explicitly delegated descendant read authority before lookup. Separate permissions are not interchangeable. hostHealth, close and shutdown are composition-root-only, not user-facing permissions. No cross-tenant mutation, implicit privilege bypass or automatic grant. Local protected commands additionally require independently attributable approval. Provider-level rights and privileged policy mutation require the optional qualified ports; absent ports fail closed. relayLifecycle, maintainRetention and maintainJournal are composition-root-only.
 
 ## Screens
 
@@ -412,9 +425,27 @@ Optional Nuxt presentation and server API are implemented, pending host acceptan
 export default defineNuxtConfig({ extends: ['@nuxt-layers/ui', '@nuxt-layers/logging/nuxt'] })
 ```
 
-In one host Nitro plugin, import provideLogging, getLogging and closeLogging from '@nuxt-layers/logging/nuxt/server'. Given the Nitro application and trusted host Options<H3Event>, call provideLogging(app, options) once; it returns the same service surface specialised to H3Event. getLogging(app) returns service or undefined; duplicate registration throws LOG_ALREADY_COMPOSED. Register app.hooks.hook('close', () => closeLogging(app)); this closes and unregisters the service. Host supplies Nuxt and h3. The Nuxt layer includes presentation source, which requires the accepted @nuxt-layers/ui component library (0.1.0 development interface) at build time, even when its screens are switched off. Install UI directly in the host and add its layer to extends so Nuxt registers and types the public components via #components. Headless consumers of the root service package do not need UI. Include @import '@nuxt-layers/ui/tailwind.css'; in the existing Theme Manager utility pipeline. No @nuxt/ui or independent component theme is required. No automatic registration, permission grant or browser intake. runtimeConfig.logging.presentation and public.loggingPresentation default false; enable both explicitly, set logging.origin to the exact canonical browser origin, configure host route authentication and permission middleware, host request-size/rate limits, and load @nuxt-layers/logging/messages/en-GB through the host i18n configuration. The layer uses host useI18n; no mandatory i18n package is added to the headless core. Routes /logging, /logging/records, /logging/records/:id, /logging/delivery, /logging/settings, /logging/data-management provide a minimal accessible-form candidate with Theme Manager's public semantic utility classes. Host must include the Logging presentation source in its Tailwind source discovery (export @nuxt-layers/logging/presentation-source resolves the component). Theme Manager remains sole theme authority; no private styles, variables or independent theme state. Host must verify computed token rendering, route guards, focus, contrast and localisation. Theme Manager master 1333f2ee1734d741acb088ec24a69125848c1527 provides default rendering but its production storage composition is explicitly blocked by its public contract; no such integration is asserted. No SSR data preload. Earlier independent Nuxt fixture acceptance passed against 2ef4135; the current revision requires fresh acceptance.
+In one host Nitro plugin, import provideLogging, getLogging and closeLogging from '@nuxt-layers/logging/nuxt/server'. Given the Nitro application and trusted host Options<H3Event>, call provideLogging(app, options) once; it returns the same service surface specialised to H3Event. getLogging(app) returns service or undefined; duplicate registration throws LOG_ALREADY_COMPOSED. Register app.hooks.hook('close', () => closeLogging(app)); this closes and unregisters the service. Host supplies Nuxt and h3. The Nuxt layer includes presentation source, which requires the accepted @nuxt-layers/ui component library (0.1.0 development interface) at build time, even when its screens are switched off. Install UI directly in the host and add its layer to extends so Nuxt registers and types the public components via #components. Headless consumers of the root service package do not need UI. Include @import '@nuxt-layers/ui/tailwind.css'; in the existing Theme Manager utility pipeline. No @nuxt/ui or independent component theme is required. No automatic registration, permission grant or browser intake. runtimeConfig.logging.presentation and public.loggingPresentation default false; enable both explicitly, set logging.origin to the exact canonical browser origin, compose trusted IAM caller resolution and permission decisions; the artefact supplies its own server route protection, host request-size/rate limits, and load @nuxt-layers/logging/messages/en-GB through the host i18n configuration. The layer uses host useI18n; no mandatory i18n package is added to the headless core. Routes /logging, /logging/records, /logging/records/:id, /logging/delivery, /logging/settings, /logging/data-management provide a minimal accessible-form candidate with Theme Manager's public semantic utility classes. Host must include the Logging presentation source in its Tailwind source discovery (export @nuxt-layers/logging/presentation-source resolves the component). Theme Manager remains sole theme authority; no private styles, variables or independent theme state. Host must verify computed token rendering, route guards, focus, contrast and localisation. Theme Manager master 1333f2ee1734d741acb088ec24a69125848c1527 provides default rendering but its production storage composition is explicitly blocked by its public contract; no such integration is asserted. No SSR data preload. Earlier independent Nuxt fixture acceptance passed against 2ef4135; the current revision requires fresh acceptance.
 
 ### Protected HTTP surface
+
+Enable `logging.api` for API-only composition, or `logging.presentation` for the protected GUI. Both default off. `logging.remoteIntake` defaults off and permits trusted server producers only when explicitly enabled. Every resource request carries `x-logging-request: 1`; cookie-authenticated commands require the exact configured Origin. Every read requires an authenticated caller and an action-specific decision. Cross-tenant reads require an explicit current descendant grant in addition to the ordinary resource decision. Mutations are same-tenant only. The GUI requires `logging.presentation.read` on the caller's own tenant and source `logging`; direct page requests and client navigation are protected independently of API permissions.
+
+| Method | Resource under `/api/logging` | Purpose |
+|---|---|---|
+| GET | `/access`, `/sources?tenantId=…` | Presentation access, authorised sources |
+| GET | `/records`, `/records/:id` | Scoped record query or detail |
+| GET | `/summary`, `/health`, `/sinks`, `/delivery` | Qualified scoped projections |
+| GET | `/policy` | Effective policy |
+| POST | `/records` | Explicitly enabled authenticated server-producer intake |
+| PUT | `/policy` | Independently approved policy change |
+| POST | `/delivery/retry`, `/delivery/reconcile` | Bounded recovery |
+| POST | `/exports`, `/records/:id/restrict`, `/records/:id/erase` | Approved lifecycle commands |
+| POST | `/provider-lifecycle`, `/retention/run` | Provider action or bounded scoped retention |
+| GET | `/operations/:id` | Durable request projection, `logging.operations.read` |
+
+Query scope is tenantId/source; record and health queries require from/to/limit and accept optional offset/severity/code/correlation/id. Retention requires `logging.retention.run`, verified clock, independent approval and per-record preservation clearance. It returns bounded progress and a continuation cursor; interruption may leave a pending durable request and uncertain outcome. Operation status is not evidence of provider custody. The existing compatibility endpoint remains supported:
+
 
 POST /api/logging/operation accepts JSON {operation,input,requestId?}; requires exact configured Origin, application/json, x-logging-request: 1, bounded Content-Length (1–32768 bytes), no chunked body. Host ingress must enforce matching body and request-rate limits and same-origin session/CSRF rules. Operations records/delivery/health/policy/export/erase/restrict/provider/policy.change map exactly to the documented service calls. All use trusted server-side caller resolution and separate permissions; no browser submit or composition-root operation. Malformed requests return safe HTTP errors; service outcomes are returned as typed results, not translated into success claims. Disabled/uncomposed service fails closed. No cache or referrer; host must enforce CSP frame-ancestors and TLS. Browser data is transient; generation-based invalidation discards stale responses even after scope changes back. Confirmation binds one selected operation and is invalidated by input edits. Scope is cleared on route changes; filters include severity, code and correlation; no browser storage or download persistence added.
 
@@ -426,7 +457,7 @@ With a durable journal, protected export requires the journal to commit a minimi
 
 Durable retention expiry emits `logging.expired` atomically with removal; the maintenance event has no fabricated operator or approval evidence. The store must implement this atomic guarantee. Process-local expiry is not a durable event. External authority commits are not claimed as local atomic commits.
 
-Implemented: validated diagnostic admission, sanitised sink output, scoped reads, delivery projection, effective policy projection, scoped retained-record health, protected local export/restriction/erasure, host health and shutdown. These work without a GUI, Nuxt or external destinations. No mandatory database.
+Implemented: validated diagnostic admission, sanitised sink output, scoped reads, delivery projection, effective policy projection, scoped retained-record health, protected local export/restriction/erasure, host health and shutdown. These work without a GUI, Nuxt or external destinations. A durable diagnostic store is mandatory outside explicit non-production fixtures.
 
 Approved but unavailable: provider-wide export, provider hold management, complete scoped loss/backlog health, committed lifecycle events for other operations, automatic replay of uncertain sink writes. Do not call invented methods or substitute Logging receipts for Audit evidence. Missing provider contracts must be reconciled before claiming those integrations.
 
@@ -448,4 +479,4 @@ The protected HTTP operations `delivery.retry` and `delivery.reconcile` require 
 
 Identifiers use ASCII alphanumeric first character, then up to 95 alphanumeric/underscore/dot/colon/hyphen characters. Syntax is not proof of safe provenance. UTC timestamps use YYYY-MM-DDTHH:mm:ss[.SSS]Z with 1–3 optional fractional digits. Only one submission in flight; concurrent calls receive unavailable. Policy sampling uses the tenant/source minute admission counter. Expiry is lazy on submit/read; history is not durable unless diagnosticStore is configured; provider retention is independent. Shutdown and local uncertainty do not prove write reversal. Never use this subset for regulated retention, evidence custody or legal hold fulfilment.
 
-Compatibility: version 1 envelope and named receipt categories/codes are the current development contract; no released compatibility assurance. Breaking field, result or semantic changes require coordinated contract revision and affected consumer acceptance. Local implementation verification at 18d4d85 passed 47 tests, typecheck, build, contract and composition checks. Independent consumer acceptance and final CI remain pending.
+Compatibility: version 1 envelope and named receipt categories/codes are the current development contract; no released compatibility assurance. Breaking field, result or semantic changes require coordinated contract revision and affected consumer acceptance. The rebuilt candidate requires new CI and independent consumer acceptance; earlier evidence does not qualify this revision.
