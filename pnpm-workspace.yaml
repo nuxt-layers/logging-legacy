@@ -3,3 +3,6 @@ minimumReleaseAge: 1440
 blockExoticSubdeps: true
 allowBuilds:
   esbuild: true
+overrides:
+  # Nuxt-managed; keep equal to toolchain.json frameworkManaged.vite.
+  vite: 8.4.4

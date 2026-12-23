@@ -15,12 +15,12 @@
   },
   "frameworkManaged": {
     "nitropack": "2.14.0",
-    "vite": "8.4.1"
+    "vite": "8.4.4"
   },
   "profile": "nuxt-layer-development",
   "source": {
     "repository": "nuxt-layers-test/development-tools",
-    "revision": "f3ed5a75f0a65b1fb752e3a69c5e8e8c665a9d3f9f65f749da26242753a8632a",
+    "revision": "d382e24d55e4f56d9afe6db4982d89ba02f7639af6b167fe63e5d941a297f90c",
     "path": "toolchain-catalogue.json"
   }
 }
